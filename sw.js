@@ -1,0 +1,26 @@
+// Service worker: caches the whole app so it works offline (in flight, abroad…).
+const CACHE = 'carnet-v1';
+const ASSETS = [
+  './', './index.html', './manifest.webmanifest', './css/app.css',
+  './js/app.js', './js/db.js', './js/airports.js', './js/types.js', './js/flight.js', './js/legacy.js',
+  './js/roster.js', './js/stats.js', './js/sun.js', './js/util.js',
+  './data/airports.csv', './data/fleet.json',
+  './vendor/pdf.min.mjs', './vendor/pdf.worker.min.mjs', './vendor/xlsx.full.min.js',
+  './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
+];
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', (e) => {
+  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+});
+// Network first (to get updates), cache fallback (offline).
+self.addEventListener('fetch', (e) => {
+  if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
+  e.respondWith(
+    fetch(e.request).then((r) => {
+      if (r.ok) { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
+      return r;
+    }).catch(() => caches.match(e.request, { ignoreSearch: true }).then((r) => r || caches.match('./index.html')))
+  );
+});

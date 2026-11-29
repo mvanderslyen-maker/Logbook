@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Carnet de vol</title>
+  <meta name="theme-color" content="#0f2a4a">
+  <meta name="description" content="Carnet de vol pilote — format EASA, hors ligne">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1 id="title">Carnet de vol</h1>
+    <div id="topActions"></div>
+  </header>
+  <main id="view" tabindex="-1"></main>
+  <nav class="tabbar" id="tabbar">
+    <button data-tab="home" class="on"><span class="ic">⌂</span><span>Accueil</span></button>
+    <button data-tab="flights"><span class="ic">✈</span><span>Vols</span></button>
+    <button data-tab="easa"><span class="ic">▤</span><span>Carnet</span></button>
+    <button data-tab="stats"><span class="ic">∑</span><span>Stats</span></button>
+    <button data-tab="more"><span class="ic">⋯</span><span>Plus</span></button>
+  </nav>
+  <dialog id="dlg"></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <div id="print" aria-hidden="true"></div>
+  <script src="vendor/xlsx.full.min.js" defer></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
