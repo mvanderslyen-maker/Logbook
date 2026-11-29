@@ -703,8 +703,8 @@ function viewMore(v) {
   <div class="card"><h2>Importer</h2>
     <p class="small muted" style="margin-top:0">Ancien carnet : fichier CSV ou Excel (.xlsx) exporté depuis Numbers (Fichier › Exporter vers › Excel ou CSV).<br>Roster : PDF « Personal Crew Schedule Report ».</p>
     <div class="grid2">
-      <label class="btn primary">📒 Ancien carnet<input type="file" id="impLegacy" accept=".csv,.xlsx,.xls,.ods,text/csv" hidden></label>
-      <label class="btn primary">🗓 Roster PDF<input type="file" id="impRoster" accept="application/pdf,.pdf,.xlsx,.xls" hidden></label>
+      <label class="btn primary">📒 Ancien carnet<input type="file" id="impLegacy" hidden></label>
+      <label class="btn primary">🗓 Roster PDF<input type="file" id="impRoster" hidden></label>
     </div></div>
 
   <div class="card"><h2>Mon profil</h2>
@@ -727,7 +727,7 @@ function viewMore(v) {
     <p class="small muted" style="margin-top:0">Les données restent sur ce téléphone. Faites une sauvegarde régulière (Drive, e-mail…).</p>
     <div class="grid2">
       <button class="btn" id="bkJson">⬇ Sauvegarde complète</button>
-      <label class="btn">⬆ Restaurer<input type="file" id="bkRestore" accept=".json,application/json" hidden></label>
+      <label class="btn">⬆ Restaurer<input type="file" id="bkRestore" hidden></label>
       <button class="btn" id="bkXlsx">⬇ Export Excel</button>
       <button class="btn" id="bkCsv">⬇ Export CSV</button>
     </div>
@@ -789,6 +789,7 @@ async function readSheetRows(file) {
 
 async function importLegacyFile(file) {
   if (!file) return;
+  if (/\.json$/i.test(file.name) || (await file.slice(0, 40).text()).includes('carnet-de-vol')) return restoreJson(file);
   try {
     toast('Lecture du fichier…');
     const rows = await readSheetRows(file);
@@ -933,7 +934,7 @@ async function restoreJson(file) {
     S.settings = { ...S.settings, ...(data.settings || {}) }; await saveSettings();
     S.prior = data.prior || null; await db.setMeta('prior', S.prior);
     sortFlights(); applyTheme();
-    toast('Carnet restauré'); go('home');
+    toast(`Carnet restauré : ${data.flights.length} entrées`, 4000); go('home');
   } catch (e) {
     alert('Restauration impossible : ' + e.message);
   }
