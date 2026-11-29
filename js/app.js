@@ -11,6 +11,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
+export const APP_VERSION = '3';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -734,7 +735,7 @@ function viewMore(v) {
     <div class="small muted" style="margin-top:8px">${S.flights.length} entrées · ${S.duties.length} jours de roster</div>
     <button class="btn danger block" id="wipe" style="margin-top:12px">Tout effacer</button></div>
 
-  <div class="card small muted">Carnet de vol · nuit calculée selon EASA (soleil &gt; 6° sous l'horizon, le long de la route orthodromique). Données aéroports : mwgg/Airports (MIT). Bibliothèques : pdf.js (Apache 2.0), SheetJS (Apache 2.0).</div>`;
+  <div class="card small muted"><b>Version ${APP_VERSION}</b> · ${S.flights.length} entrées en mémoire<br>Carnet de vol · nuit calculée selon EASA (soleil &gt; 6° sous l'horizon, le long de la route orthodromique). Données aéroports : mwgg/Airports (MIT). Bibliothèques : pdf.js (Apache 2.0), SheetJS (Apache 2.0).</div>`;
 
   $('#impLegacy').onchange = (e) => importLegacyFile(e.target.files[0]);
   $('#impRoster').onchange = (e) => importRosterFile(e.target.files[0]);
@@ -964,6 +965,8 @@ function exportXlsx() {
   download(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `carnet-${isoDate(new Date())}.xlsx`);
 }
 
+window.addEventListener('error', (e) => alert('Erreur : ' + (e.message || e)));
+window.addEventListener('unhandledrejection', (e) => alert('Erreur : ' + (e.reason && e.reason.message || e.reason)));
 boot().catch((e) => {
   console.error(e);
   $('#view').innerHTML = `<div class="card">Erreur au démarrage : ${h(e.message)}</div>`;
