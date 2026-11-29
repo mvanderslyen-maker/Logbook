@@ -1,5 +1,5 @@
 // Service worker: caches the whole app so it works offline (in flight, abroad…).
-const CACHE = 'carnet-v3';
+const CACHE = 'carnet-v4';
 const ASSETS = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
   './js/app.js', './js/db.js', './js/airports.js', './js/types.js', './js/flight.js', './js/legacy.js',
@@ -18,7 +18,7 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request).then((r) => {
+    fetch(e.request.url, { cache: 'no-cache', credentials: 'same-origin' }).then((r) => {
       if (r.ok) { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
       return r;
     }).catch(() => caches.match(e.request, { ignoreSearch: true }).then((r) => r || caches.match('./index.html')))

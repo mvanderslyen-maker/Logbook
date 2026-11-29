@@ -11,7 +11,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '3';
+export const APP_VERSION = '4';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -47,7 +47,14 @@ async function boot() {
   sortFlights();
   $$('#tabbar button').forEach((b) => b.addEventListener('click', () => go(b.dataset.tab)));
   go(location.hash.slice(1) || 'home');
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => reg.update()).catch(() => {});
+    // a new version took over: reload once to use it
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController && !sessionStorage.getItem('reloaded')) { sessionStorage.setItem('reloaded', '1'); location.reload(); }
+    });
+  }
   requestPersistence();
   setInterval(() => { if (S.tab === 'home') render(); }, 60000);
 }
