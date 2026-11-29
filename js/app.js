@@ -11,7 +11,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '4';
+export const APP_VERSION = '5';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -130,10 +130,14 @@ function viewHome(v) {
     v.innerHTML = `
       <div class="card">
         <h3>Bienvenue 👋</h3>
-        <p class="muted">Votre carnet est vide. Commencez par importer votre carnet existant (CSV ou Excel exporté depuis Numbers), puis votre roster PDF.</p>
-        <div class="row"><button class="btn primary" id="goImport">Importer</button></div>
+        <p class="muted">Votre carnet est vide. Restaurez une sauvegarde (fichier .json), ou commencez par importer votre carnet existant (CSV ou Excel exporté depuis Numbers), puis votre roster PDF.</p>
+        <div class="grid2">
+          <label class="btn primary">⬆ Restaurer une sauvegarde<input type="file" id="homeRestore" hidden></label>
+          <button class="btn" id="goImport">Importer un carnet / roster</button>
+        </div>
       </div>`;
     $('#goImport').onclick = () => go('more');
+    $('#homeRestore').onchange = (e) => restoreJson(e.target.files[0]);
     return;
   }
   const t = now();
