@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '21';
+export const APP_VERSION = '22';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -407,6 +407,7 @@ function editFlight(id, kind = 'flight') {
       </select></label>
       <label class="f">Nom du PIC<input id="fPic" value="${h(f.picName || '')}"></label></div>
     <label class="f">Pilotes (séparés par ; — ex. « Cohen Steven (FO) »)<textarea id="fCrew" rows="2">${h(crewToText(f.crew))}</textarea></label>
+    ${!(f.crew || []).length && f.date >= '2018' ? `<div class="small muted" style="margin:-4px 2px 8px">Aucun pilote enregistré pour ce vol : importez le roster de ${h(f.date.slice(5, 7) + '/' + f.date.slice(0, 4))} (Plus › Roster PDF) pour le compléter.</div>` : ''}
     <div class="grid2"><label class="f">Nuit (h:mm) — vide = calcul auto<input id="fNight" value="${f.nightManual != null && f.nightManual !== '' ? fmtHM(f.nightManual) : ''}" placeholder="auto"></label>
       <div><label class="check" style="margin-top:17px"><input type="checkbox" id="fIfr" ${f.ifr ? 'checked' : ''}> IFR</label></div></div>
     <div class="grid2"><label class="check"><input type="checkbox" id="fTrg" ${f.training ? 'checked' : ''}> Training</label>
