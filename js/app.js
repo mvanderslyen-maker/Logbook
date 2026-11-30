@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '15';
+export const APP_VERSION = '16';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -157,14 +157,18 @@ function viewHome(v) {
   const dutyCard = (d, label) => {
     if (!d) return '';
     const fls = S.flights.filter((f) => f.off >= d.start - 3 * 3600000 && f.off <= (d.end || d.start + 14 * 3600000) && f.source === 'roster');
+    const tzB = baseTz || undefined;
+    const lt = (ms, tz) => fmtLocal(ms, tz || tzB);
+    const ltDay = (ms) => { try { return new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: tzB }).format(new Date(ms)); } catch (e) { return fmtDay(ms, 'UTC'); } };
     return `<div class="card">
       <h2>${label}</h2>
       <div class="spread"><div>
-        <div class="big">${isoClock(new Date(d.start))} <span class="small muted">UTC</span></div>
-        <div class="small">${h(fmtDay(d.start, 'UTC'))}${baseTz ? ` · ${fmtLocal(d.start, baseTz)} heure ${h(base)}` : ''} · ${fmtLocal(d.start)} ici</div>
+        <div class="big">${lt(d.start)} <span class="small muted">LT${base ? ' ' + h(base) : ''}</span></div>
+        <div style="font-size:18px;font-weight:600" class="num">${isoClock(new Date(d.start))} <span class="small muted">UTC</span></div>
+        <div class="small">${h(ltDay(d.start))}${!tzB ? '' : ` · ${fmtLocal(d.start)} heure du téléphone`}</div>
       </div><div style="text-align:right"><span class="badge ${d.code === 'FLT' ? 'ok' : ''}">${h(d.code === 'FLT' ? 'VOL' : 'SIMU ' + d.code)}</span><div class="small muted" style="margin-top:4px">${d.start > now() ? until(d.start) : d.end && d.end < now() ? 'terminé' : 'en cours'}</div></div></div>
-      ${fls.length ? `<div class="small" style="margin-top:8px">${fls.map((f) => `${h(f.flightNo)} ${h(f.dep)}→${h(f.arr)} ${isoClock(new Date(f.off))}–${isoClock(new Date(f.on))}`).join('<br>')}</div>` : ''}
-      ${d.end ? `<div class="small muted" style="margin-top:6px">Fin de service prévue ${isoClock(new Date(d.end))} UTC</div>` : ''}
+      ${fls.length ? `<div class="scrollx" style="margin-top:8px"><table class="t"><tr><th>Vol</th><th>Départ LT / UTC</th><th>Arrivée LT / UTC</th></tr>${fls.map((f) => `<tr><td>${h(f.flightNo)} ${h(f.dep)}→${h(f.arr)}</td><td><b>${lt(f.off, tzName(f.dep))}</b> / ${isoClock(new Date(f.off))}</td><td><b>${lt(f.on, tzName(f.arr))}</b> / ${isoClock(new Date(f.on))}</td></tr>`).join('')}</table></div>` : ''}
+      ${d.end ? `<div class="small muted" style="margin-top:6px">Fin de service prévue ${lt(d.end)} LT · ${isoClock(new Date(d.end))} UTC</div>` : ''}
       ${d.code === 'FLT' ? fdpHtml(d) : ''}
     </div>`;
   };
@@ -787,8 +791,8 @@ function fdpHtml(d) {
   const pct = Math.min(100, (used / x.max) * 100);
   const over = used > x.max;
   return `<div style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px">
-    <div class="spread small"><span>FDP max (${x.sectors} secteur${x.sectors > 1 ? 's' : ''})</span><b class="num">${fmtHM(x.max)} → on-block au plus tard ${isoClock(new Date(x.limit))} UTC</b></div>
-    <div class="spread small"><span>Avec discrétion commandant (+2 h)</span><span class="num">${isoClock(new Date(x.discretionEnd))} UTC</span></div>
+    <div class="spread small"><span>FDP max (${x.sectors} secteur${x.sectors > 1 ? 's' : ''})</span><b class="num">${fmtHM(x.max)} → on-block au plus tard ${fmtLocal(x.limit, baseTz())} LT / ${isoClock(new Date(x.limit))} UTC</b></div>
+    <div class="spread small"><span>Avec discrétion commandant (+2 h)</span><span class="num">${fmtLocal(x.discretionEnd, baseTz())} LT / ${isoClock(new Date(x.discretionEnd))} UTC</span></div>
     <div class="spread small" style="margin-top:4px"><span>${x.fdpActual != null ? 'FDP réellement effectué' : 'FDP prévu'}</span><b class="num" style="color:${over ? 'var(--bad)' : 'inherit'}">${fmtHM(used)}${over ? ' (discrétion ' + fmtHM(used - x.max) + ')' : ''}</b></div>
     ${x.dutyActual != null ? `<div class="spread small"><span>Duty réellement effectué (+30 min)</span><b class="num">${fmtHM(x.dutyActual)}</b></div>` : ''}
     <div class="bar ${over ? 'bad' : pct > 90 ? 'warn' : ''}"><i style="width:${pct}%"></i></div>
