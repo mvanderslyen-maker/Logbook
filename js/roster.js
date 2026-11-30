@@ -172,6 +172,7 @@ export function parseRoster(pages) {
       sectors: legs.map((l) => `${l.flightNo} ${l.dep}-${l.arr}`),
       off: !legs.length && OFF_CODES.has(code.toUpperCase()),
       positioning,
+      legs: legs.map((l) => ({ dep: l.dep, arr: l.arr, dh: !!l.dh })),
     });
   }
 

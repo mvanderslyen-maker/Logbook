@@ -120,7 +120,7 @@ export function computePayslip({ profile, payMonth, flights, extras = {}, auto =
 
   const nom = rates.NOM;
   const n = (k) => Math.max(0, +(extras[k] ?? auto[k] ?? 0) || 0);
-  add('Indemnité arrêt de nuit', n('nightStops') * nom, `${n('nightStops')} × ${nom.toFixed(2)}`);
+  add('Indemnité arrêt de nuit', n('nightStops') * 2 * nom, `${n('nightStops')} nuit(s) × 2 × ${nom.toFixed(2)}`);
   add('Indemnité de positionnement', n('positioning') * nom, `${n('positioning')} × ${nom.toFixed(2)}`);
   const adtyNom = n('adtyShort') + 2 * n('adtyLong');
   add('Airport duty (ADTY)', adtyNom * nom, `${n('adtyShort')} < 4 h, ${n('adtyLong')} ≥ 4 h`);
@@ -147,8 +147,36 @@ export function computePayslip({ profile, payMonth, flights, extras = {}, auto =
   return { lines, gross, net, pas, bottom, paid: r2(net - pas + bottom), sectors, bands, basic: b, loyalty: lp, years };
 }
 
+const NOT_GROUND = /^(FLT|D\/O|DO|LVE|ALVE|P\/T|PT|REST|RESF|LABF|WFLY|WFNL|TFER|SICK|SIDO|GDO|OWED|ZMED|[A-Z]?SB[A-Z]|[A-Z]SBY|[CEPL]S[A-Z]{2}|ADTY|CTB|TCB.|HCT.)$/i;
+
+/** Night stops / positioning / ground days from roster duties (legs include positioning '*' legs). */
+function fromDuties(duties) {
+  const ds = duties.filter((d) => d.date).sort((a, b) => a.date.localeCompare(b.date));
+  const withLegs = ds.filter((d) => d.legs && d.legs.length);
+  if (!withLegs.length) return null;
+  const c = {};
+  withLegs.forEach((d) => { c[d.legs[0].dep] = (c[d.legs[0].dep] || 0) + 1; });
+  const base = Object.entries(c).sort((a, b) => b[1] - a[1])[0][0];
+  let loc = base, nightStops = 0, positioning = 0, groundDays = 0;
+  for (const d of ds) {
+    if (d.legs && d.legs.length) {
+      loc = d.legs[d.legs.length - 1].arr;
+      if (d.legs.some((l) => l.dh)) positioning++;
+    } else if (d.start && d.end && !NOT_GROUND.test(d.code || '')) groundDays++;
+    if (loc !== base) nightStops++;
+  }
+  return { nightStops, positioning, ground: groundDays, training: groundDays, base };
+}
+
 /** Auto-detected counts for an activity month. */
 export function autoCounts(flights, duties, base) {
+  let adtyS = 0, adtyL = 0;
+  for (const d of duties) {
+    if (!/^ADTY/i.test(d.code || '') || !d.start || !d.end) continue;
+    if (d.end - d.start >= 4 * 3600000) adtyL++; else adtyS++;
+  }
+  const fd = fromDuties(duties);
+  if (fd) return { ...fd, adtyShort: adtyS, adtyLong: adtyL, source: 'roster' };
   const fl = flights.filter((f) => f.kind === 'flight').sort((a, b) => a.off - b.off);
   if (!base) {
     const c = {};

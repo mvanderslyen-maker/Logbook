@@ -6,14 +6,14 @@ import { finalize, isPast, functionTimes, engineTimes, dedupKey } from './flight
 import { parseLegacy, csvToRows } from './legacy.js';
 import { parseRoster, pdfToItems, isSimCode } from './roster.js';
 import * as ST from './stats.js';
-import { RANKS, RANK_LABEL, REGIMES, BAND_LABEL, computePayslip, autoCounts } from './pay.js';
+import { RANKS, RANK_LABEL, REGIMES, BAND_LABEL, computePayslip, autoCounts, gcNm, band, sectorRates } from './pay.js';
 import { DEFAULT_I3, maxFdp, localMinutes, hm, DISCRETION_MAX, POST_FLIGHT } from './ftl.js';
 import {
   fmtHM, fmtHMBig, fmtDate, fmtDateShort, isoDate, isoClock, escapeHtml as h, uid, DAY,
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '14';
+export const APP_VERSION = '15';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -258,6 +258,8 @@ function flightLi(f) {
   if (f.ldg) badges.push('<span class="badge">LDG</span>');
   if (f.planned) badges.push('<span class="badge p">prévu</span>');
   if (f.training) badges.push('<span class="badge">TRG</span>');
+  const bd = band(gcNm(f.dep, f.arr));
+  if (bd && f.date >= '2018') badges.push(`<span class="badge" title="sector pay">${bd} ${Math.round(sectorRates(S.settings.rank || 'CPT')[bd])}€</span>`);
   return `<li><div class="fl" data-id="${f.id}">
     <div class="d"><b>${f.date.slice(8)}</b>${monAbbr(f.date)}</div>
     <div><div class="r">${h(f.dep)} → ${h(f.arr)} <span class="muted small">${h(f.flightNo || '')}</span></div>
@@ -434,7 +436,8 @@ function editFlight(id, kind = 'flight') {
   const calc = () => {
     const g = read();
     const ad = airport(g.dep), aa = airport(g.arr);
-    $('#fCalc').innerHTML = `Block <b>${fmtHM(g.block)}</b> · Nuit <b>${fmtHM(g.night)}</b> · Jour ${fmtHM(g.block - g.night)}`
+    const nmv = gcNm(g.dep, g.arr), bd = band(nmv);
+    $('#fCalc').innerHTML = (bd ? `Sector pay <b>${fmtMoney(sectorRates(S.settings.rank || 'CPT')[bd], 'EUR')}</b> (${bd}, ${Math.round(nmv)} NM) · ` : '') + `Block <b>${fmtHM(g.block)}</b> · Nuit <b>${fmtHM(g.night)}</b> · Jour ${fmtHM(g.block - g.night)}`
       + (g.tkoff ? ` · Déc. ${g.toNight ? 'nuit' : 'jour'}` : '') + (g.ldg ? ` · Att. ${g.ldgNight ? 'nuit' : 'jour'}` : '')
       + ((g.dep && !ad) || (g.arr && !aa) ? ' · <span style="color:var(--bad)">aéroport inconnu</span>' : '');
   };
@@ -845,7 +848,7 @@ function viewPayslip(v) {
     </table>
     <div class="small muted" style="margin-top:6px">Estimation d'après le Pilot Booklet SNPL (NAO2024). Les cotisations sont estimées avec les ratios de vos fiches (réglables dans Plus). Congés payés et régularisations non calculés.</div></div>
     <div class="card"><h2>Activité de ${monthName(am)}</h2>
-      <div class="small muted" style="margin-bottom:8px">${r.sectors.length} secteur(s) volé(s) : ${Object.entries(r.bands).filter(([, n]) => n).map(([k, n]) => `${n} ${BAND_LABEL[k]}`).join(', ') || 'aucun'}. Valeurs détectées automatiquement : modifiez si besoin.</div>
+      <div class="small muted" style="margin-bottom:8px">${r.sectors.length} secteur(s) volé(s) : ${Object.entries(r.bands).filter(([, n]) => n).map(([k, n]) => `${n} ${BAND_LABEL[k]}`).join(', ') || 'aucun'}. ${auto.source === 'roster' ? 'Découchés, positionnements et jours sol calculés depuis le roster importé (découché = 2 secteurs nominaux par nuit hors base ' + h(auto.base || '') + ').' : 'Importez le roster de ce mois pour calculer automatiquement découchés, positionnements et jours sol.'} Modifiez si besoin.</div>
       <div class="grid2">${EXTRA_FIELDS.map(([k, l]) => `<label class="f">${l}${auto[k] != null ? ` <span class="muted">(auto ${auto[k]})</span>` : ''}<input type="number" min="0" step="1" data-x="${k}" value="${extras[k] ?? auto[k] ?? 0}"></label>`).join('')}
         <label class="f">Autres éléments bruts (€)<input data-x="otherGross" inputmode="decimal" value="${extras.otherGross ?? ''}"></label>
         <label class="f">Autres éléments nets (€)<input data-x="otherNet" inputmode="decimal" value="${extras.otherNet ?? ''}"></label></div>
