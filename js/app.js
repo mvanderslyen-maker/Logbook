@@ -11,7 +11,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '6';
+export const APP_VERSION = '7';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -132,13 +132,11 @@ function viewHome(v) {
         <h3>Bienvenue 👋</h3>
         <p class="muted">Votre carnet est vide. Restaurez une sauvegarde (fichier .json), ou commencez par importer votre carnet existant (CSV ou Excel exporté depuis Numbers), puis votre roster PDF.</p>
         <div class="grid2">
-          <button class="btn primary" id="homeCode">🔐 Charger mon carnet (code)</button>
-          <label class="btn">⬆ Restaurer une sauvegarde<input type="file" id="homeRestore" hidden></label>
+          <label class="btn primary">⬆ Restaurer une sauvegarde<input type="file" id="homeRestore" hidden></label>
           <button class="btn" id="goImport">Importer un carnet / roster</button>
         </div>
       </div>`;
     $('#goImport').onclick = () => go('more');
-    $('#homeCode').onclick = loadEncrypted;
     $('#homeRestore').onchange = (e) => restoreJson(e.target.files[0]);
     return;
   }
@@ -742,7 +740,6 @@ function viewMore(v) {
     <div class="grid2">
       <button class="btn" id="bkJson">⬇ Sauvegarde complète</button>
       <label class="btn">⬆ Restaurer<input type="file" id="bkRestore" hidden></label>
-      <button class="btn" id="bkCode">🔐 Charger mon carnet (code)</button>
       <button class="btn" id="bkXlsx">⬇ Export Excel</button>
       <button class="btn" id="bkCsv">⬇ Export CSV</button>
     </div>
@@ -772,7 +769,6 @@ function viewMore(v) {
     toast('Heures antérieures enregistrées');
   };
   $('#bkJson').onclick = backupJson;
-  $('#bkCode').onclick = loadEncrypted;
   $('#bkRestore').onchange = (e) => restoreJson(e.target.files[0]);
   $('#bkCsv').onclick = () => downloadCsv(S.flights, `carnet-${isoDate(new Date())}.csv`);
   $('#bkXlsx').onclick = exportXlsx;
@@ -943,26 +939,6 @@ async function restoreJson(file) {
     await restoreData(JSON.parse(await file.text()));
   } catch (e) {
     alert('Restauration impossible : ' + e.message);
-  }
-}
-
-/** Encrypted logbook shipped with the app (data/carnet.enc), unlocked with a code. */
-async function loadEncrypted() {
-  const code = (prompt('Code de votre carnet (16 caractères, tirets facultatifs) :') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (!code) return;
-  try {
-    toast('Déchiffrement…', 8000);
-    const buf = new Uint8Array(await (await fetch('data/carnet.enc', { cache: 'no-cache' })).arrayBuffer());
-    if (String.fromCharCode(...buf.slice(0, 4)) !== 'CDV1') throw new Error('fichier absent');
-    const salt = buf.slice(4, 20), iv = buf.slice(20, 32), ct = buf.slice(32);
-    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(code), 'PBKDF2', false, ['deriveKey']);
-    const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 600000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
-    let gz;
-    try { gz = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct); } catch (e) { throw new Error('code incorrect'); }
-    const text = await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
-    await restoreData(JSON.parse(text));
-  } catch (e) {
-    alert('Chargement impossible : ' + e.message);
   }
 }
 
