@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '19';
+export const APP_VERSION = '20';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -1214,6 +1214,7 @@ function viewMore(v) {
     <div class="small muted" style="margin-top:8px">${S.flights.length} entrées · ${S.expenses.length} frais · ${S.duties.length} jours de roster</div>
     <button class="btn danger block" id="wipe" style="margin-top:12px">Tout effacer</button></div>
 
+  <div class="card small"><b>Noms des pilotes</b> : ${S.flights.filter((f) => (f.crew || []).length).length} vols en ont · ${S.flights.filter((f) => f.date >= '2018' && f.kind === 'flight' && !(f.crew || []).length).length} vols depuis 2018 n'en ont pas${(() => { const ms = [...new Set(S.flights.filter((f) => f.date >= '2026' && f.kind === 'flight' && !(f.crew || []).length && isPast(f)).map((f) => f.date.slice(0, 7)))].sort(); return ms.length ? ` (mois 2026 sans nom : ${ms.join(', ')} → importez ces rosters)` : ''; })()}</div>
   <div class="card small muted"><b>Version ${APP_VERSION}</b> · barème paye en vigueur : ${h(versionFor(isoDate(new Date()).slice(0, 7)).id)} (${h(versionFor(isoDate(new Date()).slice(0, 7)).source || '')}) · ${S.flights.length} entrées en mémoire<br>Carnet de vol · nuit calculée selon EASA (soleil &gt; 6° sous l'horizon, le long de la route orthodromique). Données aéroports : mwgg/Airports (MIT). Bibliothèques : pdf.js (Apache 2.0), SheetJS (Apache 2.0).</div>`;
 
   $('#impLegacy').onchange = (e) => importLegacyFile(e.target.files[0]);
