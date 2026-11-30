@@ -1,15 +1,14 @@
-// easyJet France pilot pay (SNPL Pilot Booklet France, rev 26-04 / NAO2024).
-// Amounts are gross euros. Everything here is an ESTIMATE: the payslip remains the reference.
+// easyJet France pilot pay. Rates are VERSIONED ("barèmes"): each version says which
+// agreement / booklet it comes from and from which month it applies. Versions can be
+// edited and added in the app when a new NAO / booklet is published.
+// Everything here is an ESTIMATE: the payslip remains the reference.
 import { airport } from './airports.js';
 
 export const RANKS = ['SO', 'FO', 'SFO', 'CPT', 'LTC', 'TRI', 'TRE'];
 export const RANK_LABEL = { SO: 'Second Officer', FO: 'First Officer', SFO: 'Senior First Officer', CPT: 'Captain', LTC: 'Captain LTC', TRI: 'Captain TRI', TRE: 'Captain TRE' };
 const CPT_LIKE = new Set(['CPT', 'LTC', 'TRI', 'TRE']);
 
-// Full-time gross monthly basic salary (NAO2024). Captain hourly rate taken from 2026 payslips (138.4925 €/h).
-export const BASIC_FT = { SO: 4413.04, FO: 6442.38, SFO: 7902.86, CPT: 138.4925 * 93.75 };
-
-// Alternate-time regimes: share of basic salary (LIFE - Alternate Time) and payslip hours.
+// Alternate-time regimes: share of full-time basic salary (LIFE - Alternate Time) and payslip hours.
 export const REGIMES = {
   FT: { label: 'Temps plein', pct: 1, hours: [75, 15], cpDiv: 25 },
   'AT14/14': { label: 'AT 14/14', pct: 0.5395 },
@@ -21,24 +20,60 @@ export const REGIMES = {
   ATS2: { label: 'ATS 2', pct: 0.8081 },
   ATS3: { label: 'ATS 3', pct: 0.75 },
 };
-
-// Sector pay (NAO2024). Distance = great circle aerodrome to aerodrome.
-const SECTOR = {
-  CPT: { NOM: 52.37, S: 41.9, M: 62.84, L: 78.56, XL: 130.93 },
-  FO: { NOM: 31.15, S: 24.92, M: 37.38, L: 46.73, XL: 77.88 },
-  SO: { NOM: 31.15, S: 0, M: 0, L: 0, XL: 0 }, // SO: night stop, positioning and ADTY only
-};
-export const sectorRates = (rank) => (CPT_LIKE.has(rank) ? SECTOR.CPT : rank === 'SO' ? SECTOR.SO : SECTOR.FO);
 export const BAND_LABEL = { S: 'Short (≤ 400 NM)', M: 'Medium (401-1000 NM)', L: 'Long (1001-1500 NM)', XL: 'Extra long (≥ 1501 NM)' };
 
-// WIDO / WFLY (PAY - WIDO / WFLY)
-export const WIDO = {
-  TRE: { DDO: 731.96, IDO: 1463.92, WFLY: 1829.9 }, TRI: { DDO: 716.38, IDO: 1432.77, WFLY: 1790.96 },
-  LTC: { DDO: 700.81, IDO: 1401.62, WFLY: 1752.03 }, CPT: { DDO: 622.94, IDO: 1245.89, WFLY: 1557.36 },
-  SFO: { DDO: 379.34, IDO: 758.67, WFLY: 948.34 }, FO: { DDO: 309.23, IDO: 618.47, WFLY: 773.09 },
-  SO: { DDO: 211.83, IDO: 423.65, WFLY: 529.56 },
+const up3 = (x) => Math.round(x * 1.03 * 100) / 100;
+const NAO2024 = {
+  id: 'NAO2024', from: '2024-01',
+  source: 'SNPL Pilot Booklet France rev 26-04 (avril 2026) — NAO2024',
+  basicFT: { SO: 4413.04, FO: 6442.38, SFO: 7902.86, CPT: 12977.98 },
+  sector: {
+    CPT: { NOM: 52.37, S: 41.9, M: 62.84, L: 78.56, XL: 130.93 },
+    FO: { NOM: 31.15, S: 24.92, M: 37.38, L: 46.73, XL: 77.88 },
+    SO: { NOM: 31.15, S: 0, M: 0, L: 0, XL: 0 },
+  },
+  nightStopNom: 2, // a night stop pays 2 nominal sectors (checked on 2026 payslips)
+  detachNights: 30.5, // RAK secondment: "Indemnité de détachement opérationnel"
+  snc: 68.83,
+  wido: {
+    TRE: { DDO: 731.96, IDO: 1463.92, WFLY: 1829.9 }, TRI: { DDO: 716.38, IDO: 1432.77, WFLY: 1790.96 },
+    LTC: { DDO: 700.81, IDO: 1401.62, WFLY: 1752.03 }, CPT: { DDO: 622.94, IDO: 1245.89, WFLY: 1557.36 },
+    SFO: { DDO: 379.34, IDO: 758.67, WFLY: 948.34 }, FO: { DDO: 309.23, IDO: 618.47, WFLY: 773.09 },
+    SO: { DDO: 211.83, IDO: 423.65, WFLY: 529.56 },
+  },
+  note: '',
 };
-export const SNC_PAY = 68.83; // Prime de disponibilité immédiate
+const NAO2026 = {
+  ...structuredClone(NAO2024),
+  id: 'NAO2026', from: '2026-05',
+  source: 'NAO 2026 — relevé sur les fiches de paie oct./nov. 2026 (booklet à paraître)',
+  basicFT: Object.fromEntries(Object.entries(NAO2024.basicFT).map(([k, v]) => [k, up3(v)])),
+  // Captain values read on the CVP supplement of October 2026; FO/SO values = +3 % (to confirm)
+  sector: {
+    CPT: { NOM: 53.94, S: 43.15, M: 64.73, L: 80.91, XL: up3(130.93) },
+    FO: Object.fromEntries(Object.entries(NAO2024.sector.FO).map(([k, v]) => [k, up3(v)])),
+    SO: { NOM: up3(31.15), S: 0, M: 0, L: 0, XL: 0 },
+  },
+  snc: 82.66,
+  wido: Object.fromEntries(Object.entries(NAO2024.wido).map(([r, o]) => [r, Object.fromEntries(Object.entries(o).map(([k, v]) => [k, up3(v)]))])),
+  note: 'Confirmé sur fiches : +3 % salaire de base Captain et secteurs, SNC 82,66 €, rappel depuis mai 2026. Non confirmé : autres grades et WIDO (+3 % supposé). 13e mois non modélisé.',
+};
+export const DEFAULT_RATE_VERSIONS = [NAO2024, NAO2026];
+
+let VERSIONS = DEFAULT_RATE_VERSIONS;
+export function setRateVersions(v) { VERSIONS = Array.isArray(v) && v.length ? v : DEFAULT_RATE_VERSIONS; }
+export function rateVersions() { return VERSIONS; }
+/** Version applicable to month ym ('YYYY-MM'). */
+export function versionFor(ym) {
+  const sorted = [...VERSIONS].sort((a, b) => a.from.localeCompare(b.from));
+  let v = sorted[0];
+  for (const x of sorted) if (x.from <= ym) v = x;
+  return v;
+}
+export const sectorRates = (rank, ym) => {
+  const v = versionFor(ym || new Date().toISOString().slice(0, 7));
+  return CPT_LIKE.has(rank) ? v.sector.CPT : rank === 'SO' ? v.sector.SO : v.sector.FO;
+};
 
 const RAD = Math.PI / 180;
 /** Great-circle distance in nautical miles between two airport codes (null if unknown). */
@@ -68,38 +103,44 @@ export function loyaltyPct(rank, years) {
   return 0;
 }
 
-export function profileBasic(p) {
+const r2 = (x) => Math.round((x + (x >= 0 ? 1e-9 : -1e-9)) * 100) / 100;
+const r4 = (x) => Math.round((x + 1e-7) * 10000) / 10000;
+
+export function profileBasic(p, ym) {
   const rank = p.rank || 'CPT';
+  const v = versionFor(ym);
   const reg = REGIMES[p.regime] || REGIMES.FT;
-  const full = BASIC_FT[CPT_LIKE.has(rank) ? 'CPT' : rank] || BASIC_FT.CPT;
-  const hourly = full / 93.75;
-  const [h1, h2] = reg.hours || [Math.round(75 * reg.pct * 100) / 100, Math.round(15 * reg.pct * 100) / 100];
-  let basic = Math.round(h1 * hourly * 100) / 100 + Math.round(h2 * hourly * 1.25 * 100) / 100;
-  if (p.newCommand90) basic *= 0.9;
+  const full = v.basicFT[CPT_LIKE.has(rank) ? 'CPT' : rank] || v.basicFT.CPT;
+  const [h1, h2] = reg.hours || [r2(75 * reg.pct), r2(15 * reg.pct)];
+  let basic = r2(full * reg.pct);
+  if (p.newCommand90) basic = r2(basic * 0.9);
   if (p.basicOverride) basic = +p.basicOverride;
-  return { hourly, h1, h2, basic: Math.round(basic * 100) / 100, line1: Math.round(h1 * hourly * 100) / 100, line2: Math.round(h2 * hourly * 1.25 * 100) / 100 };
+  const hourly = r4(basic / (h1 + 1.25 * h2));
+  return { hourly, h1, h2, basic, line1: r2(h1 * hourly), line2: r2(h2 * r4(hourly * 1.25)), version: v };
 }
 
-const r2 = (x) => Math.round(x * 100) / 100;
+const prevMonth = (ym) => { const [y, m] = ym.split('-').map(Number); const d = new Date(Date.UTC(y, m - 2, 1)); return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0'); };
 
 /**
  * Estimate a payslip.
- * payMonth 'YYYY-MM' = month of the payslip: basic of that month + variable pay of the previous month.
- * flights: logbook entries of the activity month (previous month). extras: manual counts.
+ * payMonth 'YYYY-MM' = month of the payslip: basic of that month + variable pay of the previous month
+ * (variables use the rates in force during the activity month).
  */
 export function computePayslip({ profile, payMonth, flights, extras = {}, auto = {} }) {
   const rank = profile.rank || 'CPT';
-  const rates = sectorRates(rank);
-  const wido = WIDO[rank] || WIDO.CPT;
-  const b = profileBasic(profile);
+  const activity = prevMonth(payMonth);
+  const vA = versionFor(activity);
+  const rates = sectorRates(rank, activity);
+  const wido = vA.wido[rank] || vA.wido.CPT;
+  const b = profileBasic(profile, payMonth);
   const lines = [];
-  const add = (label, amount, detail = '', kind = 'gross') => { if (amount) lines.push({ label, amount: r2(amount), detail, kind }); };
+  const add = (label, amount, detail = '') => { if (amount) lines.push({ label, amount: r2(amount), detail }); };
 
-  add('Salaire de base', b.line1, `${b.h1.toFixed(2)} h × ${b.hourly.toFixed(4)}`);
-  add('Heures mensuelles majorées 25%', b.line2, `${b.h2.toFixed(2)} h × ${(b.hourly * 1.25).toFixed(4)}`);
   if (profile.basicOverride || profile.newCommand90) {
-    lines.length = 0;
     add('Salaire de base (total)', b.basic, profile.newCommand90 ? '90 % nouveau commandant' : 'montant saisi');
+  } else {
+    add('Salaire de base', b.line1, `${b.h1.toFixed(2)} h × ${b.hourly.toFixed(4)}`);
+    add('Heures mensuelles majorées 25%', b.line2, `${b.h2.toFixed(2)} h × ${(b.hourly * 1.25).toFixed(4)}`);
   }
 
   // Sector pay
@@ -119,31 +160,30 @@ export function computePayslip({ profile, payMonth, flights, extras = {}, auto =
   add('Activité de vol', flightPay, Object.entries(bands).filter(([, n]) => n).map(([k, n]) => `${n} ${k} × ${rates[k].toFixed(2)}`).join(' + '));
 
   const nom = rates.NOM;
+  const nsRate = (vA.nightStopNom || 2) * nom;
   const n = (k) => Math.max(0, +(extras[k] ?? auto[k] ?? 0) || 0);
-  const activity = (() => { const [y, m] = payMonth.split('-').map(Number); const d = new Date(Date.UTC(y, m - 2, 1)); return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0'); })();
-  // RAK-based pilots: flat 30.5 night stops per month, replacing actual night stops.
+  // RAK secondment: flat allowance replacing actual night stops
   const monthBase = String(auto.base || profile.base || '').toUpperCase();
-  const forfait = monthBase === 'RAK' ? (profile.nsForfait === '' || profile.nsForfait == null ? 30.5 : +profile.nsForfait) : 0;
-  if (forfait) {
-    add('Indemnité arrêt de nuit (forfait base RAK)', forfait * 2 * nom, `forfait ${forfait} nuits × 2 × ${nom.toFixed(2)} — remplace les découchés réels`);
-  } else {
-    add('Indemnité arrêt de nuit', n('nightStops') * 2 * nom, `${n('nightStops')} nuit(s) × 2 × ${nom.toFixed(2)}`);
-  }
+  const forfait = monthBase === 'RAK' ? (profile.nsForfait === '' || profile.nsForfait == null ? vA.detachNights : +profile.nsForfait) : 0;
+  if (forfait) add('Indemnité de détachement opérationnel', forfait * nsRate, `${forfait} × ${nsRate.toFixed(2)} (night stop) — base RAK, remplace les découchés réels`);
+  else add('Indemnité arrêt de nuit', n('nightStops') * nsRate, `${n('nightStops')} nuit(s) × ${nsRate.toFixed(2)}`);
   add('Indemnité de positionnement', n('positioning') * nom, `${n('positioning')} × ${nom.toFixed(2)}`);
   const adtyNom = n('adtyShort') + 2 * n('adtyLong');
   add('Airport duty (ADTY)', adtyNom * nom, `${n('adtyShort')} < 4 h, ${n('adtyLong')} ≥ 4 h`);
   add('Indemnité au sol', n('ground') * nom, `${n('ground')} × ${nom.toFixed(2)}`);
   add('Formation au sol', n('training') * nom, `${n('training')} × ${nom.toFixed(2)}`);
-  add('Prime de disponibilité immédiate', n('snc') * SNC_PAY, `${n('snc')} × ${SNC_PAY.toFixed(2)}`);
+  add('Prime de disponibilité immédiate', n('snc') * vA.snc, `${n('snc')} × ${vA.snc.toFixed(2)}`);
   add('Prime de remplacement DDO', n('ddo') * wido.DDO, `${n('ddo')} × ${wido.DDO.toFixed(2)}`);
   add('Prime de remplacement IDO', n('ido') * wido.IDO, `${n('ido')} × ${wido.IDO.toFixed(2)}`);
   add('Rachat jours repos (WFLY)', n('wfly') * wido.WFLY, `${n('wfly')} × ${wido.WFLY.toFixed(2)}`);
-  // Congés payés (variables of the previous month): deduction + indemnity, plus the better of maintien / dixième
+
+  // Congés payés (variables of the previous month)
   const cp = n('cpDays');
   if (cp) {
     const reg = REGIMES[profile.regime] || REGIMES.FT;
     const div = +profile.cpDiv || reg.cpDiv || Math.round(25 * reg.pct * 10) / 10;
-    const dayVal = b.basic / div;
+    const bA = profileBasic(profile, activity).basic;
+    const dayVal = bA / div;
     add(`Congés payés pris (${cp} j)`, -cp * dayVal, `${cp} × ${dayVal.toFixed(4)} (1/${div} du salaire de base)`);
     add(`Indemnité congés payés (${cp} j)`, cp * dayVal, '');
     const maintien = 2.7 * nom;
@@ -158,7 +198,7 @@ export function computePayslip({ profile, payMonth, flights, extras = {}, auto =
   const lp = profile.loyaltyOverride !== '' && profile.loyaltyOverride != null ? +profile.loyaltyOverride : loyaltyPct(rank, years);
   const basicForLoyalty = profile.newCommand90 ? b.basic / 0.9 : b.basic;
   add('Bonus de loyauté', basicForLoyalty * lp / 100, `${lp} % du salaire de base (${years} an(s) d'ancienneté)`);
-  add('Autres éléments bruts', +extras.otherGross || 0, 'saisie manuelle');
+  add('Autres éléments bruts', +extras.otherGross || 0, 'saisie manuelle (rappels, 13e mois…)');
 
   const gross = r2(lines.reduce((s, l) => s + l.amount, 0));
   const netRatio = (+profile.netRatio || 81) / 100;
@@ -166,7 +206,7 @@ export function computePayslip({ profile, payMonth, flights, extras = {}, auto =
   const net = r2(gross * netRatio);
   const pas = r2(gross * taxRatio * (+profile.pasRate || 0) / 100);
   const bottom = r2((+profile.uniform || 0) - (+profile.saye || 0) + (+extras.otherNet || 0));
-  return { lines, gross, net, pas, bottom, paid: r2(net - pas + bottom), sectors, bands, basic: b, loyalty: lp, years };
+  return { lines, gross, net, pas, bottom, paid: r2(net - pas + bottom), sectors, bands, basic: b, loyalty: lp, years, versionBasic: b.version, versionVar: vA, activity };
 }
 
 const NOT_GROUND = /^(FLT|D\/O|DO|LVE|ALVE|P\/T|PT|REST|RESF|LABF|WFLY|WFNL|TFER|SICK|SIDO|GDO|OWED|ZMED|[A-Z]?SB[A-Z]|[A-Z]SBY|[CEPL]S[A-Z]{2}|ADTY|CTB|TCB.|HCT.)$/i;

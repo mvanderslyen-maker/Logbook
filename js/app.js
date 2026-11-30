@@ -6,14 +6,14 @@ import { finalize, isPast, functionTimes, engineTimes, dedupKey } from './flight
 import { parseLegacy, csvToRows } from './legacy.js';
 import { parseRoster, pdfToItems, isSimCode } from './roster.js';
 import * as ST from './stats.js';
-import { RANKS, RANK_LABEL, REGIMES, BAND_LABEL, computePayslip, autoCounts, gcNm, band, sectorRates } from './pay.js';
+import { RANKS, RANK_LABEL, REGIMES, BAND_LABEL, computePayslip, autoCounts, gcNm, band, sectorRates, setRateVersions, rateVersions, versionFor } from './pay.js';
 import { DEFAULT_I3, maxFdp, localMinutes, hm, DISCRETION_MAX, POST_FLIGHT } from './ftl.js';
 import {
   fmtHM, fmtHMBig, fmtDate, fmtDateShort, isoDate, isoClock, escapeHtml as h, uid, DAY,
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '18';
+export const APP_VERSION = '19';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -48,6 +48,8 @@ async function boot() {
   S.prior = await db.getMeta('prior', null);
   S.payExtras = await db.getMeta('payExtras', {});
   S.ftlTable = await db.getMeta('ftlTable', null);
+  S.rateVersions = await db.getMeta('rateVersions', null);
+  setRateVersions(S.rateVersions);
   const extraFleet = await db.getMeta('fleetExtra', {});
   setFleet({ ...fleet, ...extraFleet });
   applyTheme();
@@ -263,7 +265,7 @@ function flightLi(f) {
   if (f.planned) badges.push('<span class="badge p">prévu</span>');
   if (f.training) badges.push('<span class="badge">TRG</span>');
   const bd = band(gcNm(f.dep, f.arr));
-  if (bd && f.date >= '2018') badges.push(`<span class="badge" title="sector pay">${bd} ${Math.round(sectorRates(S.settings.rank || 'CPT')[bd])}€</span>`);
+  if (bd && f.date >= '2018') badges.push(`<span class="badge" title="sector pay">${bd} ${Math.round(sectorRates(S.settings.rank || 'CPT', f.date.slice(0, 7))[bd])}€</span>`);
   return `<li><div class="fl" data-id="${f.id}">
     <div class="d"><b>${f.date.slice(8)}</b>${monAbbr(f.date)}</div>
     <div><div class="r">${h(f.dep)} → ${h(f.arr)} <span class="muted small">${h(f.flightNo || '')}</span></div>
@@ -441,7 +443,7 @@ function editFlight(id, kind = 'flight') {
     const g = read();
     const ad = airport(g.dep), aa = airport(g.arr);
     const nmv = gcNm(g.dep, g.arr), bd = band(nmv);
-    $('#fCalc').innerHTML = (bd ? `Sector pay <b>${fmtMoney(sectorRates(S.settings.rank || 'CPT')[bd], 'EUR')}</b> (${bd}, ${Math.round(nmv)} NM) · ` : '') + `Block <b>${fmtHM(g.block)}</b> · Nuit <b>${fmtHM(g.night)}</b> · Jour ${fmtHM(g.block - g.night)}`
+    $('#fCalc').innerHTML = (bd ? `Sector pay <b>${fmtMoney(sectorRates(S.settings.rank || 'CPT', (g.date || '').slice(0, 7))[bd], 'EUR')}</b> (${bd}, ${Math.round(nmv)} NM) · ` : '') + `Block <b>${fmtHM(g.block)}</b> · Nuit <b>${fmtHM(g.night)}</b> · Jour ${fmtHM(g.block - g.night)}`
       + (g.tkoff ? ` · Déc. ${g.toNight ? 'nuit' : 'jour'}` : '') + (g.ldg ? ` · Att. ${g.ldgNight ? 'nuit' : 'jour'}` : '')
       + ((g.dep && !ad) || (g.arr && !aa) ? ' · <span style="color:var(--bad)">aéroport inconnu</span>' : '');
   };
@@ -842,6 +844,7 @@ function viewPayslip(v) {
       <div class="spread"><div><h2 style="margin:0">Brut estimé</h2><div class="big">${money(r.gross)}</div></div>
       <div style="text-align:right"><div class="small muted">Net payé estimé</div><div style="font-size:20px;font-weight:700" class="num">${money(r.paid)}</div></div></div>
       <div class="small muted" style="margin-top:4px">${h(RANK_LABEL[prof.rank])} · ${h(REGIMES[prof.regime]?.label || '')} · bonus de loyauté ${r.loyalty} %</div>
+      <div class="small" style="margin-top:6px">📘 Barème salaire : <b>${h(r.versionBasic.id)}</b>${r.versionVar.id !== r.versionBasic.id ? ` · variables : <b>${h(r.versionVar.id)}</b>` : ''}<div class="muted">${h(r.versionVar.source || '')}</div></div>
     </div>
     <div class="card scrollx"><h2>Éléments de paie</h2><table class="t">
       ${r.lines.map((l) => `<tr><td>${h(l.label)}<div class="small muted">${h(l.detail)}</div></td><td><b>${money(l.amount)}</b></td></tr>`).join('')}
@@ -851,7 +854,7 @@ function viewPayslip(v) {
       <tr><td>Uniforme / SAYE / autres nets</td><td>${money(r.bottom)}</td></tr>
       <tr><td><b>Net payé estimé</b></td><td><b>${money(r.paid)}</b></td></tr>
     </table>
-    <div class="small muted" style="margin-top:6px">Estimation d'après le Pilot Booklet SNPL (NAO2024). Les cotisations sont estimées avec les ratios de vos fiches (réglables dans Plus). Congés payés et régularisations non calculés.</div></div>
+    <div class="small muted" style="margin-top:6px">Estimation d'après le barème indiqué en haut (modifiable dans Plus › Barèmes). Les rappels rétroactifs n'apparaissent pas ici. Les cotisations sont estimées avec les ratios de vos fiches (réglables dans Plus). Congés payés et régularisations non calculés.</div></div>
     <div class="card"><h2>Activité de ${monthName(am)}</h2>
       <div class="small muted" style="margin-bottom:8px">${r.sectors.length} secteur(s) volé(s) : ${Object.entries(r.bands).filter(([, n]) => n).map(([k, n]) => `${n} ${BAND_LABEL[k]}`).join(', ') || 'aucun'}. ${auto.source === 'roster' ? 'Découchés, positionnements et jours sol calculés depuis le roster importé (base du mois : ' + h(auto.base || '') + (String(auto.base).toUpperCase() === 'RAK' ? ' → forfait 30,5 night stops, découchés réels non payés' : ' ; découché = 2 secteurs nominaux par nuit hors base') + ').' : 'Importez le roster de ce mois pour calculer automatiquement découchés, positionnements et jours sol.'} Modifiez si besoin.</div>
       <div class="grid2">${EXTRA_FIELDS.map(([k, l]) => `<label class="f">${l}${auto[k] != null ? ` <span class="muted">(auto ${auto[k]})</span>` : ''}<input type="number" min="0" step="1" data-x="${k}" value="${extras[k] ?? auto[k] ?? 0}"></label>`).join('')}
@@ -959,6 +962,77 @@ function viewFtl(v) {
     S.ftlTable = tbl; await db.setMeta('ftlTable', tbl); toast('Table I.3 enregistrée'); render();
   };
   $('#i3Reset').onclick = async () => { S.ftlTable = null; await db.setMeta('ftlTable', null); render(); };
+}
+
+// ---------------------------------------------------------------- PAY RATE VERSIONS (barèmes)
+const RATE_FIELDS = [
+  ['Salaire de base mensuel temps plein (€)', [['basicFT.SO', 'SO'], ['basicFT.FO', 'FO'], ['basicFT.SFO', 'SFO'], ['basicFT.CPT', 'CPT']]],
+  ['Sector pay Captain (€)', [['sector.CPT.NOM', 'Nominal'], ['sector.CPT.S', 'Short'], ['sector.CPT.M', 'Medium'], ['sector.CPT.L', 'Long'], ['sector.CPT.XL', 'Extra long']]],
+  ['Sector pay FO / SFO (€)', [['sector.FO.NOM', 'Nominal'], ['sector.FO.S', 'Short'], ['sector.FO.M', 'Medium'], ['sector.FO.L', 'Long'], ['sector.FO.XL', 'Extra long']]],
+  ['Second Officer (€)', [['sector.SO.NOM', 'Nominal']]],
+  ['Divers', [['nightStopNom', 'Night stop (nb de nominal)'], ['detachNights', 'Forfait RAK (nuits)'], ['snc', 'SNC (€)']]],
+  ['WIDO / WFLY (€)', RANKS.slice().reverse().flatMap((r) => [[`wido.${r}.DDO`, `${r} DDO`], [`wido.${r}.IDO`, `${r} IDO`], [`wido.${r}.WFLY`, `${r} WFLY`]])],
+];
+const getPath = (o, p) => p.split('.').reduce((x, k) => (x == null ? x : x[k]), o);
+const setPath = (o, p, v) => { const ks = p.split('.'); let x = o; ks.slice(0, -1).forEach((k) => { x[k] = x[k] || {}; x = x[k]; }); x[ks[ks.length - 1]] = v; };
+
+async function saveRates(list) {
+  S.rateVersions = list;
+  setRateVersions(list);
+  await db.setMeta('rateVersions', list);
+}
+
+function ratesCardHtml() {
+  const list = [...rateVersions()].sort((a, b) => b.from.localeCompare(a.from));
+  return `<div class="card"><h2>Barèmes de paye (booklet / NAO)</h2>
+    <p class="small muted" style="margin-top:0">Chaque barème s'applique à partir de son mois. Quand un nouveau booklet ou une nouvelle NAO paraît, créez une nouvelle version et saisissez les nouveaux montants.</p>
+    <ul class="list">${list.map((v) => `<li style="padding:8px 0"><div class="spread"><div><b>${h(v.id)}</b> · dès ${h(v.from)}<div class="small muted">${h(v.source || '')}</div>${v.note ? `<div class="small" style="margin-top:2px">${h(v.note)}</div>` : ''}</div>
+      <button class="btn" data-rv="${h(v.id)}">Modifier</button></div></li>`).join('')}</ul>
+    <div class="row" style="margin-top:8px"><button class="btn primary" id="rvNew">+ Nouvelle version</button><button class="btn" id="rvReset">Barèmes d'origine</button></div></div>`;
+}
+function bindRatesCard() {
+  $$('[data-rv]').forEach((b) => b.onclick = () => editRateVersion(b.dataset.rv));
+  $('#rvNew').onclick = () => editRateVersion(null);
+  $('#rvReset').onclick = async () => {
+    if (!confirm("Revenir aux barèmes d'origine (vos modifications de barèmes seront perdues) ?")) return;
+    S.rateVersions = null; setRateVersions(null); await db.setMeta('rateVersions', null); toast("Barèmes d'origine rétablis"); render();
+  };
+}
+function editRateVersion(id) {
+  const list = rateVersions();
+  const latest = [...list].sort((a, b) => b.from.localeCompare(a.from))[0];
+  const orig = id ? list.find((v) => v.id === id) : null;
+  const v = structuredClone(orig || { ...latest, id: 'NAO' + new Date().getFullYear() + '-b', from: isoDate(new Date()).slice(0, 7), source: '', note: '' });
+  openDlg(orig ? `Barème ${v.id}` : 'Nouveau barème', `<div class="dlg-b">
+    ${orig ? '' : '<div class="warnbox small" style="margin-bottom:8px">Pré-rempli avec le dernier barème : modifiez uniquement les montants qui changent.</div>'}
+    <div class="grid2"><label class="f">Nom (ex. NAO2027)<input id="rvId" value="${h(v.id)}"></label>
+      <label class="f">S'applique à partir de<input id="rvFrom" type="month" value="${h(v.from)}"></label></div>
+    <label class="f">Source (version du booklet)<input id="rvSrc" value="${h(v.source || '')}" placeholder="ex. SNPL Pilot Booklet France rev 27-04"></label>
+    <label class="f">Note<textarea id="rvNote" rows="2">${h(v.note || '')}</textarea></label>
+    ${RATE_FIELDS.map(([title, fields]) => `<h3 style="font-size:14px;margin:12px 0 6px">${title}</h3><div class="grid3">${fields.map(([p, l]) => `<label class="f">${l}<input data-rp="${p}" inputmode="decimal" value="${getPath(v, p) ?? ''}"></label>`).join('')}</div>`).join('')}
+  </div>`, `${orig && list.length > 1 ? '<button class="btn danger" id="rvDel">Supprimer</button>' : ''}<button class="btn primary" id="rvSave">Enregistrer</button>`);
+  $('#rvSave').onclick = async () => {
+    const nv = structuredClone(v);
+    nv.id = $('#rvId').value.trim() || nv.id;
+    nv.from = $('#rvFrom').value || nv.from;
+    nv.source = $('#rvSrc').value.trim();
+    nv.note = $('#rvNote').value.trim();
+    let bad = false;
+    $$('[data-rp]').forEach((el) => {
+      const x = parseFloat(String(el.value).replace(',', '.'));
+      if (isNaN(x)) bad = true; else setPath(nv, el.dataset.rp, x);
+    });
+    if (bad) return toast('Montant invalide');
+    if (list.some((x) => x.id === nv.id && x !== orig)) return toast('Ce nom existe déjà');
+    const next = list.filter((x) => x !== orig).concat(nv);
+    await saveRates(next);
+    closeDlg(); toast('Barème enregistré'); render();
+  };
+  if ($('#rvDel')) $('#rvDel').onclick = async () => {
+    if (!confirm(`Supprimer le barème ${v.id} ?`)) return;
+    await saveRates(list.filter((x) => x !== orig));
+    closeDlg(); render();
+  };
 }
 
 // ---------------------------------------------------------------- COMMUTING EXPENSES
@@ -1120,6 +1194,8 @@ function viewMore(v) {
     </div>
     <button class="btn" id="pPaySave">Enregistrer</button></div>
 
+  ${ratesCardHtml()}
+
   <div class="card"><h2>Heures antérieures (report)</h2>
     <p class="small muted" style="margin-top:0">Heures effectuées avant le premier vol du carnet. Elles s'ajoutent aux totaux et au report de la page 1. Format h:mm.</p>
     <div class="grid3">${[['block', 'Total'], ['pic', 'PIC'], ['cop', 'Copilote'], ['night', 'Nuit'], ['ifr', 'IFR'], ['mp', 'Multi-pilote'], ['se', 'SE'], ['me', 'ME'], ['sim', 'Simulateur']]
@@ -1138,7 +1214,7 @@ function viewMore(v) {
     <div class="small muted" style="margin-top:8px">${S.flights.length} entrées · ${S.expenses.length} frais · ${S.duties.length} jours de roster</div>
     <button class="btn danger block" id="wipe" style="margin-top:12px">Tout effacer</button></div>
 
-  <div class="card small muted"><b>Version ${APP_VERSION}</b> · ${S.flights.length} entrées en mémoire<br>Carnet de vol · nuit calculée selon EASA (soleil &gt; 6° sous l'horizon, le long de la route orthodromique). Données aéroports : mwgg/Airports (MIT). Bibliothèques : pdf.js (Apache 2.0), SheetJS (Apache 2.0).</div>`;
+  <div class="card small muted"><b>Version ${APP_VERSION}</b> · barème paye en vigueur : ${h(versionFor(isoDate(new Date()).slice(0, 7)).id)} (${h(versionFor(isoDate(new Date()).slice(0, 7)).source || '')}) · ${S.flights.length} entrées en mémoire<br>Carnet de vol · nuit calculée selon EASA (soleil &gt; 6° sous l'horizon, le long de la route orthodromique). Données aéroports : mwgg/Airports (MIT). Bibliothèques : pdf.js (Apache 2.0), SheetJS (Apache 2.0).</div>`;
 
   $('#impLegacy').onchange = (e) => importLegacyFile(e.target.files[0]);
   $('#impRoster').onchange = (e) => importRosterFiles(e.target.files);
@@ -1167,6 +1243,7 @@ function viewMore(v) {
       nsForfait: num('#pNsF'), cpRefIncome: num('#pCpRef'), cpDiv: num('#pCpDiv') });
     await saveSettings(); toast('Réglages paye enregistrés');
   };
+  bindRatesCard();
   $('#bkJson').onclick = backupJson;
   $('#bkRestore').onchange = (e) => restoreJson(e.target.files[0]);
   $('#bkCsv').onclick = () => downloadCsv(S.flights, `carnet-${isoDate(new Date())}.csv`);
@@ -1386,7 +1463,7 @@ function download(blob, name) {
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
 async function backupJson() {
-  const data = { app: 'carnet-de-vol', version: 1, exported: new Date().toISOString(), settings: S.settings, prior: S.prior, flights: S.flights, duties: S.duties, expenses: S.expenses, payExtras: S.payExtras, ftlTable: S.ftlTable };
+  const data = { app: 'carnet-de-vol', version: 1, exported: new Date().toISOString(), settings: S.settings, prior: S.prior, flights: S.flights, duties: S.duties, expenses: S.expenses, payExtras: S.payExtras, ftlTable: S.ftlTable, rateVersions: S.rateVersions };
   download(new Blob([JSON.stringify(data)], { type: 'application/json' }), `carnet-sauvegarde-${isoDate(new Date())}.json`);
   await db.setMeta('lastBackup', Date.now());
 }
@@ -1408,6 +1485,7 @@ async function restoreData(data) {
     await db.putMany('duties', data.duties || []);
     S.flights = data.flights; S.duties = data.duties || [];
     if (data.payExtras) { S.payExtras = data.payExtras; await db.setMeta('payExtras', S.payExtras); }
+    if (data.rateVersions) { await saveRates(data.rateVersions); }
     if (data.ftlTable) { S.ftlTable = data.ftlTable; await db.setMeta('ftlTable', S.ftlTable); }
     if (Array.isArray(data.expenses)) { await db.clear('expenses'); await db.putMany('expenses', data.expenses); S.expenses = data.expenses; }
     S.settings = { ...S.settings, ...(data.settings || {}) }; await saveSettings();
