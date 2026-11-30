@@ -172,6 +172,7 @@ export function computePayslip({ profile, payMonth, flights, extras = {}, auto =
   add('Airport duty (ADTY)', adtyNom * nom, `${n('adtyShort')} < 4 h, ${n('adtyLong')} ≥ 4 h`);
   add('Indemnité au sol', n('ground') * nom, `${n('ground')} × ${nom.toFixed(2)}`);
   add('Formation au sol', n('training') * nom, `${n('training')} × ${nom.toFixed(2)}`);
+  add('Activité au sol CC1 (CSE)', n('cse') * 3 * nom, `${n('cse')} jour(s) × 3 × ${nom.toFixed(2)}`);
   add('Prime de disponibilité immédiate', n('snc') * vA.snc, `${n('snc')} × ${vA.snc.toFixed(2)}`);
   add('Prime de remplacement DDO', n('ddo') * wido.DDO, `${n('ddo')} × ${wido.DDO.toFixed(2)}`);
   add('Prime de remplacement IDO', n('ido') * wido.IDO, `${n('ido')} × ${wido.IDO.toFixed(2)}`);
@@ -209,7 +210,7 @@ export function computePayslip({ profile, payMonth, flights, extras = {}, auto =
   return { lines, gross, net, pas, bottom, paid: r2(net - pas + bottom), sectors, bands, basic: b, loyalty: lp, years, versionBasic: b.version, versionVar: vA, activity };
 }
 
-const NOT_GROUND = /^(FLT|D\/O|DO|LVE|ALVE|P\/T|PT|REST|RESF|LABF|WFLY|WFNL|TFER|SICK|SIDO|GDO|OWED|ZMED|[A-Z]?SB[A-Z]|[A-Z]SBY|[CEPL]S[A-Z]{2}|ADTY|CTB|TCB.|HCT.)$/i;
+const NOT_GROUND = /^(FUMT|CSE|CSSCT|FLT|D\/O|DO|LVE|ALVE|P\/T|PT|REST|RESF|LABF|WFLY|WFNL|TFER|SICK|SIDO|GDO|OWED|ZMED|[A-Z]?SB[A-Z]|[A-Z]SBY|[CEPL]S[A-Z]{2}|ADTY|CTB|TCB.|HCT.)$/i;
 
 /** Night stops / positioning / ground days from roster duties (legs include positioning '*' legs). */
 function fromDuties(duties) {
@@ -220,6 +221,7 @@ function fromDuties(duties) {
   withLegs.forEach((d) => { c[d.legs[0].dep] = (c[d.legs[0].dep] || 0) + 1; });
   const base = Object.entries(c).sort((a, b) => b[1] - a[1])[0][0];
   let loc = base, nightStops = 0, positioning = 0, groundDays = 0;
+  const cse = ds.filter((d) => d.cse || /^(FUMT|CSE|CSSCT)$/i.test(d.code || '')).length;
   for (const d of ds) {
     if (d.legs && d.legs.length) {
       loc = d.legs[d.legs.length - 1].arr;
@@ -227,7 +229,7 @@ function fromDuties(duties) {
     } else if (d.start && d.end && !NOT_GROUND.test(d.code || '')) groundDays++;
     if (loc !== base) nightStops++;
   }
-  return { nightStops, positioning, ground: groundDays, training: groundDays, base };
+  return { nightStops, positioning, ground: groundDays, training: groundDays, cse, base };
 }
 
 /** Auto-detected counts for an activity month. */
@@ -259,6 +261,7 @@ export function autoCounts(flights, duties, base) {
     if (d.end - d.start >= 4 * 3600000) adtyLong++; else adtyShort++;
   }
   const positioning = duties.reduce((n, d) => n + (d.positioning || 0), 0);
+  const cse = duties.filter((d) => d.cse || /^(FUMT|CSE|CSSCT)$/i.test(d.code || '')).length;
   const cpDays = duties.filter((d) => /^A?LVE$/i.test(d.code || '')).length;
-  return { nightStops, adtyShort, adtyLong, positioning, cpDays, base };
+  return { nightStops, adtyShort, adtyLong, positioning, cpDays, cse, base };
 }

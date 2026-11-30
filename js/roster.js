@@ -104,6 +104,7 @@ export function parseRoster(pages) {
       return x;
     });
     if (!tk.length) continue;
+    const cse = tk.some((t) => /^(FUMT|CSE|CSSCT|UNION|SYND)$/i.test(t)); // staff-representative (CSE) day
     const day = (hm, plus = 0) => {
       const t = parseClock(hm);
       return utc(c.y, c.m, c.d, t.h, t.m).getTime() + plus * 86400000;
@@ -172,6 +173,7 @@ export function parseRoster(pages) {
       sectors: legs.map((l) => `${l.flightNo} ${l.dep}-${l.arr}`),
       off: !legs.length && OFF_CODES.has(code.toUpperCase()),
       positioning,
+      cse,
       legs: legs.map((l) => ({ dep: l.dep, arr: l.arr, dh: !!l.dh })),
     });
   }

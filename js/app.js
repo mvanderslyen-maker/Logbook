@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '20';
+export const APP_VERSION = '21';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -819,7 +819,7 @@ const monthName = (ym) => new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 1
 
 const EXTRA_FIELDS = [
   ['nightStops', "Nuits d'arrêt (night stop)"], ['positioning', 'Positionnements'], ['adtyShort', 'ADTY < 4 h'], ['adtyLong', 'ADTY ≥ 4 h'],
-  ['ground', 'Activité au sol (nominal)'], ['training', 'Formation au sol (nominal)'], ['snc', 'SNC acceptés'],
+  ['cse', 'Jours CSE (3 nominaux)'], ['ground', 'Activité au sol (nominal)'], ['training', 'Formation au sol (nominal)'], ['snc', 'SNC acceptés'],
   ['ddo', 'DDO'], ['ido', 'IDO'], ['wfly', 'WFLY / rachat jour de repos'], ['cpDays', 'Jours de congés payés'],
 ];
 
