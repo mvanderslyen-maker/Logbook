@@ -7,13 +7,13 @@ import { parseLegacy, csvToRows } from './legacy.js';
 import { parseRoster, pdfToItems, isSimCode } from './roster.js';
 import * as ST from './stats.js';
 import { RANKS, RANK_LABEL, REGIMES, BAND_LABEL, computePayslip, autoCounts, regimeFor, gcNm, band, sectorRates, setRateVersions, rateVersions, versionFor } from './pay.js';
-import { DEFAULT_I3, maxFdp, localMinutes, hm, DISCRETION_MAX, POST_FLIGHT } from './ftl.js';
+import { DEFAULT_I3, I3_SECTORS, maxFdp, localMinutes, hm, DISCRETION_MAX, POST_FLIGHT } from './ftl.js';
 import {
   fmtHM, fmtHMBig, fmtDate, fmtDateShort, isoDate, isoClock, escapeHtml as h, uid, DAY,
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '27';
+export const APP_VERSION = '28';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -777,7 +777,7 @@ function bindProfileCard() {
   ['#hRank', '#hRegime', '#hSen', '#hSince', '#hPrev'].forEach((k) => { const el = $(k); if (el) el.onchange = save; });
 }
 
-function ftlTable() { return S.ftlTable || DEFAULT_I3; }
+function ftlTable() { const t = S.ftlTable; return Array.isArray(t) && t.length && t[0].fdp && t[0].fdp.length === 9 ? t : DEFAULT_I3; }
 function baseTz() { return (S.settings.base && tzName(S.settings.base)) || undefined; }
 
 /** FDP figures for a roster flight duty. */
@@ -944,9 +944,9 @@ function viewFtl(v) {
       </ul></div>`;
   }
   html += (stop ? verdict : '') + calc;
-  html += `<details class="card"><summary class="small"><b>Table I.3 utilisée</b> — à vérifier avec DocuNet</summary>
-    <div class="warnbox small" style="margin:8px 0">Le booklet renvoie à la Table I.3 de DocuNet sans la reproduire. Les valeurs ci-dessous viennent de la CAP 371 (Table A), dont le schéma français est issu. Corrigez-les avec la vraie Table I.3 (heures h:mm, colonnes = nombre de secteurs 1 à 8+).</div>
-    <div class="scrollx"><table class="t" id="i3"><tr><th>Report local</th>${[1, 2, 3, 4, 5, 6, 7, 8].map((n) => `<th>${n}${n === 8 ? '+' : ''}</th>`).join('')}</tr>
+  html += `<details class="card"><summary class="small"><b>Table I.3 utilisée</b> — DocuNet, Maximum Daily FDP Document</summary>
+    <div class="small muted" style="margin:8px 0">Équipages basés en France, Allemagne et Italie. Début du FDP en heure locale ; colonnes = nombre de secteurs. Modifiable si la table change.</div>
+    <div class="scrollx"><table class="t" id="i3"><tr><th>Début FDP</th>${I3_SECTORS.map((n) => `<th>${n}</th>`).join('')}</tr>
     ${ftlTable().map((r, i) => `<tr><td>${r.from}–${r.to}</td>${r.fdp.map((x, j) => `<td><input data-i3="${i}:${j}" value="${x}" style="width:62px;padding:4px"></td>`).join('')}</tr>`).join('')}</table></div>
     <div class="row" style="margin-top:8px"><button class="btn" id="i3Save">Enregistrer la table</button><button class="btn" id="i3Reset">Valeurs par défaut</button></div></details>`;
   v.innerHTML = html;
