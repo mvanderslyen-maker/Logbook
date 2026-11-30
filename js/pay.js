@@ -121,9 +121,11 @@ export function computePayslip({ profile, payMonth, flights, extras = {}, auto =
   const nom = rates.NOM;
   const n = (k) => Math.max(0, +(extras[k] ?? auto[k] ?? 0) || 0);
   const activity = (() => { const [y, m] = payMonth.split('-').map(Number); const d = new Date(Date.UTC(y, m - 2, 1)); return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0'); })();
-  const forfait = +profile.nsForfait || 0;
-  if (forfait && (!profile.nsForfaitFrom || activity >= profile.nsForfaitFrom)) {
-    add('Indemnité arrêt de nuit (forfait base)', forfait * 2 * nom, `forfait ${forfait} nuits × 2 × ${nom.toFixed(2)} — remplace les découchés réels`);
+  // RAK-based pilots: flat 30.5 night stops per month, replacing actual night stops.
+  const monthBase = String(auto.base || profile.base || '').toUpperCase();
+  const forfait = monthBase === 'RAK' ? (profile.nsForfait === '' || profile.nsForfait == null ? 30.5 : +profile.nsForfait) : 0;
+  if (forfait) {
+    add('Indemnité arrêt de nuit (forfait base RAK)', forfait * 2 * nom, `forfait ${forfait} nuits × 2 × ${nom.toFixed(2)} — remplace les découchés réels`);
   } else {
     add('Indemnité arrêt de nuit', n('nightStops') * 2 * nom, `${n('nightStops')} nuit(s) × 2 × ${nom.toFixed(2)}`);
   }

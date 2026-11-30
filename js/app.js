@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '17';
+export const APP_VERSION = '18';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -740,7 +740,7 @@ function payProfile() {
     rank: s.rank || 'CPT', regime: s.regime || 'FT', seniority: s.seniority || '', newCommand90: !!s.newCommand90,
     basicOverride: s.basicOverride || '', loyaltyOverride: s.loyaltyOverride ?? '', netRatio: s.netRatio || 81,
     taxableRatio: s.taxableRatio || 84.4, pasRate: s.pasRate ?? 0, uniform: s.uniform ?? 180, saye: s.saye ?? 0,
-    nsForfait: s.nsForfait || '', nsForfaitFrom: s.nsForfaitFrom || '', cpRefIncome: s.cpRefIncome || '', cpDiv: s.cpDiv || '',
+    nsForfait: s.nsForfait ?? '', base: s.base || '', cpRefIncome: s.cpRefIncome || '', cpDiv: s.cpDiv || '',
   };
 }
 
@@ -853,7 +853,7 @@ function viewPayslip(v) {
     </table>
     <div class="small muted" style="margin-top:6px">Estimation d'après le Pilot Booklet SNPL (NAO2024). Les cotisations sont estimées avec les ratios de vos fiches (réglables dans Plus). Congés payés et régularisations non calculés.</div></div>
     <div class="card"><h2>Activité de ${monthName(am)}</h2>
-      <div class="small muted" style="margin-bottom:8px">${r.sectors.length} secteur(s) volé(s) : ${Object.entries(r.bands).filter(([, n]) => n).map(([k, n]) => `${n} ${BAND_LABEL[k]}`).join(', ') || 'aucun'}. ${auto.source === 'roster' ? 'Découchés, positionnements et jours sol calculés depuis le roster importé (découché = 2 secteurs nominaux par nuit hors base ' + h(auto.base || '') + ').' : 'Importez le roster de ce mois pour calculer automatiquement découchés, positionnements et jours sol.'} Modifiez si besoin.</div>
+      <div class="small muted" style="margin-bottom:8px">${r.sectors.length} secteur(s) volé(s) : ${Object.entries(r.bands).filter(([, n]) => n).map(([k, n]) => `${n} ${BAND_LABEL[k]}`).join(', ') || 'aucun'}. ${auto.source === 'roster' ? 'Découchés, positionnements et jours sol calculés depuis le roster importé (base du mois : ' + h(auto.base || '') + (String(auto.base).toUpperCase() === 'RAK' ? ' → forfait 30,5 night stops, découchés réels non payés' : ' ; découché = 2 secteurs nominaux par nuit hors base') + ').' : 'Importez le roster de ce mois pour calculer automatiquement découchés, positionnements et jours sol.'} Modifiez si besoin.</div>
       <div class="grid2">${EXTRA_FIELDS.map(([k, l]) => `<label class="f">${l}${auto[k] != null ? ` <span class="muted">(auto ${auto[k]})</span>` : ''}<input type="number" min="0" step="1" data-x="${k}" value="${extras[k] ?? auto[k] ?? 0}"></label>`).join('')}
         <label class="f">Autres éléments bruts (€)<input data-x="otherGross" inputmode="decimal" value="${extras.otherGross ?? ''}"></label>
         <label class="f">Autres éléments nets (€)<input data-x="otherNet" inputmode="decimal" value="${extras.otherNet ?? ''}"></label></div>
@@ -1114,8 +1114,7 @@ function viewMore(v) {
       <label class="f">Bonus de loyauté forcé (%)<input id="pLoy" inputmode="decimal" placeholder="auto" value="${h(String(S.settings.loyaltyOverride ?? ''))}"></label>
       <label class="f">Salaire de base mensuel forcé (€)<input id="pBasic" inputmode="decimal" placeholder="auto" value="${h(String(S.settings.basicOverride ?? ''))}"></label>
       <div><label class="check" style="margin-top:17px"><input type="checkbox" id="p90" ${S.settings.newCommand90 ? 'checked' : ''}> 90 % (6 premiers mois)</label></div>
-      <label class="f">Forfait night stop de la base (nuits / mois)<input id="pNsF" inputmode="decimal" placeholder="ex. 30,5 à RAK" value="${h(String(S.settings.nsForfait ?? ''))}"></label>
-      <label class="f">Forfait appliqué à partir de (mois d'activité)<input id="pNsFrom" type="month" value="${h(S.settings.nsForfaitFrom || '')}"></label>
+      <label class="f">Forfait night stop base RAK (nuits / mois)<input id="pNsF" inputmode="decimal" placeholder="30,5" value="${h(String(S.settings.nsForfait ?? ''))}"></label>
       <label class="f">Revenu de référence congés (€, période précédente)<input id="pCpRef" inputmode="decimal" placeholder="pour le calcul du 1/10e" value="${h(String(S.settings.cpRefIncome ?? ''))}"></label>
       <label class="f">Diviseur congés (jours)<input id="pCpDiv" inputmode="decimal" placeholder="auto (25 temps plein, 13 AT 7/7)" value="${h(String(S.settings.cpDiv ?? ''))}"></label>
     </div>
@@ -1165,7 +1164,7 @@ function viewMore(v) {
     const num = (id) => { const x = String($(id).value).trim().replace(',', '.'); return x === '' ? '' : +x; };
     Object.assign(S.settings, { netRatio: num('#pNet') || 81, taxableRatio: num('#pTax') || 84.4, pasRate: num('#pPas') || 0, uniform: num('#pUni'),
       saye: num('#pSaye') || 0, loyaltyOverride: num('#pLoy'), basicOverride: num('#pBasic'), newCommand90: $('#p90').checked,
-      nsForfait: num('#pNsF'), nsForfaitFrom: $('#pNsFrom').value, cpRefIncome: num('#pCpRef'), cpDiv: num('#pCpDiv') });
+      nsForfait: num('#pNsF'), cpRefIncome: num('#pCpRef'), cpDiv: num('#pCpDiv') });
     await saveSettings(); toast('Réglages paye enregistrés');
   };
   $('#bkJson').onclick = backupJson;
