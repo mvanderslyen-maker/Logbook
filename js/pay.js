@@ -11,9 +11,9 @@ export const BASIC_FT = { SO: 4413.04, FO: 6442.38, SFO: 7902.86, CPT: 138.4925 
 
 // Alternate-time regimes: share of basic salary (LIFE - Alternate Time) and payslip hours.
 export const REGIMES = {
-  FT: { label: 'Temps plein', pct: 1, hours: [75, 15] },
+  FT: { label: 'Temps plein', pct: 1, hours: [75, 15], cpDiv: 25 },
   'AT14/14': { label: 'AT 14/14', pct: 0.5395 },
-  'AT7/7': { label: 'AT 7/7', pct: 0.608, hours: [45.6, 9.1] },
+  'AT7/7': { label: 'AT 7/7', pct: 0.608, hours: [45.6, 9.1], cpDiv: 13 },
   'AT21/7': { label: 'AT 21/7', pct: 0.7738 },
   'AT4/4': { label: 'AT 4/4', pct: 0.9 },
   AT90: { label: 'AT90', pct: 0.9023 },
@@ -120,7 +120,13 @@ export function computePayslip({ profile, payMonth, flights, extras = {}, auto =
 
   const nom = rates.NOM;
   const n = (k) => Math.max(0, +(extras[k] ?? auto[k] ?? 0) || 0);
-  add('Indemnité arrêt de nuit', n('nightStops') * 2 * nom, `${n('nightStops')} nuit(s) × 2 × ${nom.toFixed(2)}`);
+  const activity = (() => { const [y, m] = payMonth.split('-').map(Number); const d = new Date(Date.UTC(y, m - 2, 1)); return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0'); })();
+  const forfait = +profile.nsForfait || 0;
+  if (forfait && (!profile.nsForfaitFrom || activity >= profile.nsForfaitFrom)) {
+    add('Indemnité arrêt de nuit (forfait base)', forfait * 2 * nom, `forfait ${forfait} nuits × 2 × ${nom.toFixed(2)} — remplace les découchés réels`);
+  } else {
+    add('Indemnité arrêt de nuit', n('nightStops') * 2 * nom, `${n('nightStops')} nuit(s) × 2 × ${nom.toFixed(2)}`);
+  }
   add('Indemnité de positionnement', n('positioning') * nom, `${n('positioning')} × ${nom.toFixed(2)}`);
   const adtyNom = n('adtyShort') + 2 * n('adtyLong');
   add('Airport duty (ADTY)', adtyNom * nom, `${n('adtyShort')} < 4 h, ${n('adtyLong')} ≥ 4 h`);
@@ -130,6 +136,20 @@ export function computePayslip({ profile, payMonth, flights, extras = {}, auto =
   add('Prime de remplacement DDO', n('ddo') * wido.DDO, `${n('ddo')} × ${wido.DDO.toFixed(2)}`);
   add('Prime de remplacement IDO', n('ido') * wido.IDO, `${n('ido')} × ${wido.IDO.toFixed(2)}`);
   add('Rachat jours repos (WFLY)', n('wfly') * wido.WFLY, `${n('wfly')} × ${wido.WFLY.toFixed(2)}`);
+  // Congés payés (variables of the previous month): deduction + indemnity, plus the better of maintien / dixième
+  const cp = n('cpDays');
+  if (cp) {
+    const reg = REGIMES[profile.regime] || REGIMES.FT;
+    const div = +profile.cpDiv || reg.cpDiv || Math.round(25 * reg.pct * 10) / 10;
+    const dayVal = b.basic / div;
+    add(`Congés payés pris (${cp} j)`, -cp * dayVal, `${cp} × ${dayVal.toFixed(4)} (1/${div} du salaire de base)`);
+    add(`Indemnité congés payés (${cp} j)`, cp * dayVal, '');
+    const maintien = 2.7 * nom;
+    const ref = +profile.cpRefIncome || 0;
+    const dixieme = ref ? ref / (10 * div) - dayVal : 0;
+    const per = Math.max(maintien, dixieme);
+    add('Complément indemnité congés payés', cp * per, `${cp} j × ${per.toFixed(2)} (${dixieme > maintien ? `dixième : revenu de référence / ${10 * div}` : 'maintien : 2,7 secteurs nominaux'}${ref ? '' : ' — revenu de référence non saisi'})`);
+  }
   if (mayDay) add('Indemnité 1er mai', mayDay + b.basic / 30, 'secteurs doublés + 1/30 du salaire de base');
 
   const years = seniorityYears(profile.seniority, payMonth);
@@ -176,7 +196,8 @@ export function autoCounts(flights, duties, base) {
     if (d.end - d.start >= 4 * 3600000) adtyL++; else adtyS++;
   }
   const fd = fromDuties(duties);
-  if (fd) return { ...fd, adtyShort: adtyS, adtyLong: adtyL, source: 'roster' };
+  const cpD = duties.filter((d) => /^A?LVE$/i.test(d.code || '')).length;
+  if (fd) return { ...fd, adtyShort: adtyS, adtyLong: adtyL, cpDays: cpD, source: 'roster' };
   const fl = flights.filter((f) => f.kind === 'flight').sort((a, b) => a.off - b.off);
   if (!base) {
     const c = {};
@@ -196,5 +217,6 @@ export function autoCounts(flights, duties, base) {
     if (d.end - d.start >= 4 * 3600000) adtyLong++; else adtyShort++;
   }
   const positioning = duties.reduce((n, d) => n + (d.positioning || 0), 0);
-  return { nightStops, adtyShort, adtyLong, positioning, base };
+  const cpDays = duties.filter((d) => /^A?LVE$/i.test(d.code || '')).length;
+  return { nightStops, adtyShort, adtyLong, positioning, cpDays, base };
 }

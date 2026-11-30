@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '16';
+export const APP_VERSION = '17';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -740,6 +740,7 @@ function payProfile() {
     rank: s.rank || 'CPT', regime: s.regime || 'FT', seniority: s.seniority || '', newCommand90: !!s.newCommand90,
     basicOverride: s.basicOverride || '', loyaltyOverride: s.loyaltyOverride ?? '', netRatio: s.netRatio || 81,
     taxableRatio: s.taxableRatio || 84.4, pasRate: s.pasRate ?? 0, uniform: s.uniform ?? 180, saye: s.saye ?? 0,
+    nsForfait: s.nsForfait || '', nsForfaitFrom: s.nsForfaitFrom || '', cpRefIncome: s.cpRefIncome || '', cpDiv: s.cpDiv || '',
   };
 }
 
@@ -817,7 +818,7 @@ const monthName = (ym) => new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 1
 const EXTRA_FIELDS = [
   ['nightStops', "Nuits d'arrêt (night stop)"], ['positioning', 'Positionnements'], ['adtyShort', 'ADTY < 4 h'], ['adtyLong', 'ADTY ≥ 4 h'],
   ['ground', 'Activité au sol (nominal)'], ['training', 'Formation au sol (nominal)'], ['snc', 'SNC acceptés'],
-  ['ddo', 'DDO'], ['ido', 'IDO'], ['wfly', 'WFLY / rachat jour de repos'],
+  ['ddo', 'DDO'], ['ido', 'IDO'], ['wfly', 'WFLY / rachat jour de repos'], ['cpDays', 'Jours de congés payés'],
 ];
 
 function viewPayslip(v) {
@@ -833,7 +834,7 @@ function viewPayslip(v) {
   v.innerHTML = `
     <div class="pager">
       <button class="btn" id="pmPrev">‹</button>
-      <div style="text-align:center"><b>Fiche de ${monthName(pm)}</b><div class="small muted">salaire de ${monthName(pm)} + variables de ${monthName(am)}</div></div>
+      <div style="text-align:center"><b>Fiche de ${monthName(pm)}</b><div class="small muted">salaire de base de ${monthName(pm)}<br>+ variables de ${monthName(am)} (sector pay, découchés, congés…)</div></div>
       <button class="btn" id="pmNext">›</button>
     </div>
     ${S.settings.rank ? '' : '<div class="warnbox" style="margin-bottom:10px">Grade non choisi : choisissez-le sur l\'écran Accueil (calcul fait en Captain par défaut).</div>'}
@@ -1113,6 +1114,10 @@ function viewMore(v) {
       <label class="f">Bonus de loyauté forcé (%)<input id="pLoy" inputmode="decimal" placeholder="auto" value="${h(String(S.settings.loyaltyOverride ?? ''))}"></label>
       <label class="f">Salaire de base mensuel forcé (€)<input id="pBasic" inputmode="decimal" placeholder="auto" value="${h(String(S.settings.basicOverride ?? ''))}"></label>
       <div><label class="check" style="margin-top:17px"><input type="checkbox" id="p90" ${S.settings.newCommand90 ? 'checked' : ''}> 90 % (6 premiers mois)</label></div>
+      <label class="f">Forfait night stop de la base (nuits / mois)<input id="pNsF" inputmode="decimal" placeholder="ex. 30,5 à RAK" value="${h(String(S.settings.nsForfait ?? ''))}"></label>
+      <label class="f">Forfait appliqué à partir de (mois d'activité)<input id="pNsFrom" type="month" value="${h(S.settings.nsForfaitFrom || '')}"></label>
+      <label class="f">Revenu de référence congés (€, période précédente)<input id="pCpRef" inputmode="decimal" placeholder="pour le calcul du 1/10e" value="${h(String(S.settings.cpRefIncome ?? ''))}"></label>
+      <label class="f">Diviseur congés (jours)<input id="pCpDiv" inputmode="decimal" placeholder="auto (25 temps plein, 13 AT 7/7)" value="${h(String(S.settings.cpDiv ?? ''))}"></label>
     </div>
     <button class="btn" id="pPaySave">Enregistrer</button></div>
 
@@ -1159,7 +1164,8 @@ function viewMore(v) {
   $('#pPaySave').onclick = async () => {
     const num = (id) => { const x = String($(id).value).trim().replace(',', '.'); return x === '' ? '' : +x; };
     Object.assign(S.settings, { netRatio: num('#pNet') || 81, taxableRatio: num('#pTax') || 84.4, pasRate: num('#pPas') || 0, uniform: num('#pUni'),
-      saye: num('#pSaye') || 0, loyaltyOverride: num('#pLoy'), basicOverride: num('#pBasic'), newCommand90: $('#p90').checked });
+      saye: num('#pSaye') || 0, loyaltyOverride: num('#pLoy'), basicOverride: num('#pBasic'), newCommand90: $('#p90').checked,
+      nsForfait: num('#pNsF'), nsForfaitFrom: $('#pNsFrom').value, cpRefIncome: num('#pCpRef'), cpDiv: num('#pCpDiv') });
     await saveSettings(); toast('Réglages paye enregistrés');
   };
   $('#bkJson').onclick = backupJson;
