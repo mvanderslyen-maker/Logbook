@@ -6,12 +6,14 @@ import { finalize, isPast, functionTimes, engineTimes, dedupKey } from './flight
 import { parseLegacy, csvToRows } from './legacy.js';
 import { parseRoster, pdfToItems, isSimCode } from './roster.js';
 import * as ST from './stats.js';
+import { RANKS, RANK_LABEL, REGIMES, BAND_LABEL, computePayslip, autoCounts } from './pay.js';
+import { DEFAULT_I3, maxFdp, localMinutes, hm, DISCRETION_MAX, POST_FLIGHT } from './ftl.js';
 import {
   fmtHM, fmtHMBig, fmtDate, fmtDateShort, isoDate, isoClock, escapeHtml as h, uid, DAY,
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '10';
+export const APP_VERSION = '11';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -44,6 +46,8 @@ async function boot() {
   S.expenses = await db.all('expenses');
   S.settings = { ...S.settings, ...(await db.getMeta('settings', {})) };
   S.prior = await db.getMeta('prior', null);
+  S.payExtras = await db.getMeta('payExtras', {});
+  S.ftlTable = await db.getMeta('ftlTable', null);
   const extraFleet = await db.getMeta('fleetExtra', {});
   setFleet({ ...fleet, ...extraFleet });
   applyTheme();
@@ -95,7 +99,7 @@ function go(tab) {
 function render() {
   const v = $('#view');
   $('#topActions').innerHTML = '';
-  ({ home: viewHome, flights: viewFlights, easa: viewEasa, stats: viewStats, more: viewMore, expenses: viewExpenses }[S.tab] || viewHome)(v);
+  ({ home: viewHome, flights: viewFlights, easa: viewEasa, stats: viewStats, more: viewMore, expenses: viewPay, pay: viewPay, ftl: viewFtl }[S.tab] || viewHome)(v);
 }
 
 const now = () => Date.now();
@@ -158,12 +162,15 @@ function viewHome(v) {
       <div class="spread"><div>
         <div class="big">${isoClock(new Date(d.start))} <span class="small muted">UTC</span></div>
         <div class="small">${h(fmtDay(d.start, 'UTC'))}${baseTz ? ` · ${fmtLocal(d.start, baseTz)} heure ${h(base)}` : ''} · ${fmtLocal(d.start)} ici</div>
-      </div><div style="text-align:right"><span class="badge ${d.code === 'FLT' ? 'ok' : ''}">${h(d.code === 'FLT' ? 'VOL' : 'SIMU ' + d.code)}</span><div class="small muted" style="margin-top:4px">${until(d.start)}</div></div></div>
+      </div><div style="text-align:right"><span class="badge ${d.code === 'FLT' ? 'ok' : ''}">${h(d.code === 'FLT' ? 'VOL' : 'SIMU ' + d.code)}</span><div class="small muted" style="margin-top:4px">${d.start > now() ? until(d.start) : d.end && d.end < now() ? 'terminé' : 'en cours'}</div></div></div>
       ${fls.length ? `<div class="small" style="margin-top:8px">${fls.map((f) => `${h(f.flightNo)} ${h(f.dep)}→${h(f.arr)} ${isoClock(new Date(f.off))}–${isoClock(new Date(f.on))}`).join('<br>')}</div>` : ''}
-      ${d.end ? `<div class="small muted" style="margin-top:6px">Fin de service ${isoClock(new Date(d.end))} UTC</div>` : ''}
+      ${d.end ? `<div class="small muted" style="margin-top:6px">Fin de service prévue ${isoClock(new Date(d.end))} UTC</div>` : ''}
+      ${d.code === 'FLT' ? fdpHtml(d) : ''}
     </div>`;
   };
   let dutyHtml = '';
+  const lastDone = S.duties.filter((d) => d.code === 'FLT' && d.start && (d.end || d.start) <= t && (d.end || d.start) > t - 20 * 3600000).sort((a, b) => b.start - a.start)[0];
+  if (lastDone && !cur) dutyHtml += dutyCard(lastDone, 'Duty du jour (terminé)');
   if (cur) dutyHtml += dutyCard(cur, 'En service');
   if (next) dutyHtml += dutyCard(next, 'Prochain duty');
   if (!cur && !next) dutyHtml = `<div class="card"><h2>Prochain duty</h2><div class="muted">Aucun vol ni simulateur à venir. Importez votre prochain roster (onglet Plus).</div></div>`;
@@ -220,7 +227,8 @@ function viewHome(v) {
       <div class="kpi"><div class="v">${fmtHMBig(all.sim)}</div><div class="l">Simulateur</div></div>
     </div></div>`;
 
-  v.innerHTML = dutyHtml + todoHtml + winHtml + ftlHtml + recHtml + totHtml;
+  v.innerHTML = (S.settings.rank ? '' : profileCardHtml()) + dutyHtml + todoHtml + winHtml + ftlHtml + recHtml + totHtml + (S.settings.rank ? profileCardHtml() : '');
+  bindProfileCard();
   $$('#winSeg button').forEach((b) => b.onclick = async () => {
     S.settings.window = b.dataset.w === 'custom' ? 'custom' : +b.dataset.w;
     await saveSettings(); render();
@@ -711,6 +719,233 @@ function viewStats(v) {
   }
 }
 
+// ---------------------------------------------------------------- PROFILE (grade) / FDP helpers
+function payProfile() {
+  const s = S.settings;
+  return {
+    rank: s.rank || 'CPT', regime: s.regime || 'FT', seniority: s.seniority || '', newCommand90: !!s.newCommand90,
+    basicOverride: s.basicOverride || '', loyaltyOverride: s.loyaltyOverride ?? '', netRatio: s.netRatio || 81,
+    taxableRatio: s.taxableRatio || 84.4, pasRate: s.pasRate ?? 0, uniform: s.uniform ?? 180, saye: s.saye ?? 0,
+  };
+}
+
+function profileCardHtml() {
+  const s = S.settings;
+  const set = !!s.rank;
+  return `<div class="card"><h2>Mon grade</h2>
+    ${set ? '' : '<div class="warnbox small" style="margin-bottom:8px">Choisissez votre grade et votre régime : ils servent au calcul de la paye.</div>'}
+    <div class="grid2">
+      <label class="f">Grade<select id="hRank">${RANKS.map((r) => `<option value="${r}" ${(s.rank || '') === r ? 'selected' : ''}>${RANK_LABEL[r]}</option>`).join('')}${set ? '' : '<option value="" selected>—</option>'}</select></label>
+      <label class="f">Régime<select id="hRegime">${Object.entries(REGIMES).map(([k, r]) => `<option value="${k}" ${(s.regime || 'FT') === k ? 'selected' : ''}>${r.label}</option>`).join('')}</select></label>
+    </div>
+    <label class="f">Date d'ancienneté (bonus de loyauté)<input type="date" id="hSen" value="${h(s.seniority || '')}"></label>
+  </div>`;
+}
+function bindProfileCard() {
+  const save = async () => {
+    S.settings.rank = $('#hRank').value;
+    S.settings.regime = $('#hRegime').value;
+    S.settings.seniority = $('#hSen').value;
+    await saveSettings();
+    toast('Grade enregistré');
+  };
+  ['#hRank', '#hRegime', '#hSen'].forEach((k) => { const el = $(k); if (el) el.onchange = save; });
+}
+
+function ftlTable() { return S.ftlTable || DEFAULT_I3; }
+function baseTz() { return (S.settings.base && tzName(S.settings.base)) || undefined; }
+
+/** FDP figures for a roster flight duty. */
+function fdpInfo(d) {
+  const fls = S.flights.filter((f) => f.kind === 'flight' && f.off >= d.start && f.off <= (d.end || d.start + 16 * 3600000) + 3600000);
+  if (!fls.length) return null;
+  const sectors = fls.length;
+  const lm = localMinutes(d.start, baseTz());
+  const ext = !!d.extended;
+  const mx = maxFdp(ftlTable(), lm, sectors, ext).min;
+  const limit = d.start + mx * 60000;
+  const last = fls[fls.length - 1];
+  const actualDone = fls.every((f) => !f.planned);
+  const fdpActual = actualDone ? Math.round((last.on - d.start) / 60000) : null;
+  const fdpPlanned = Math.round((last.on - d.start) / 60000);
+  return { sectors, max: mx, limit, discretionEnd: limit + DISCRETION_MAX * 60000, fdpActual, fdpPlanned, dutyActual: fdpActual != null ? fdpActual + POST_FLIGHT : null, last };
+}
+function fdpHtml(d) {
+  const x = fdpInfo(d);
+  if (!x) return '';
+  const used = x.fdpActual ?? x.fdpPlanned;
+  const pct = Math.min(100, (used / x.max) * 100);
+  const over = used > x.max;
+  return `<div style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px">
+    <div class="spread small"><span>FDP max (${x.sectors} secteur${x.sectors > 1 ? 's' : ''})</span><b class="num">${fmtHM(x.max)} → on-block au plus tard ${isoClock(new Date(x.limit))} UTC</b></div>
+    <div class="spread small"><span>Avec discrétion commandant (+2 h)</span><span class="num">${isoClock(new Date(x.discretionEnd))} UTC</span></div>
+    <div class="spread small" style="margin-top:4px"><span>${x.fdpActual != null ? 'FDP réellement effectué' : 'FDP prévu'}</span><b class="num" style="color:${over ? 'var(--bad)' : 'inherit'}">${fmtHM(used)}${over ? ' (discrétion ' + fmtHM(used - x.max) + ')' : ''}</b></div>
+    ${x.dutyActual != null ? `<div class="spread small"><span>Duty réellement effectué (+30 min)</span><b class="num">${fmtHM(x.dutyActual)}</b></div>` : ''}
+    <div class="bar ${over ? 'bad' : pct > 90 ? 'warn' : ''}"><i style="width:${pct}%"></i></div>
+  </div>`;
+}
+
+// ---------------------------------------------------------------- PAY
+function viewPay(v) {
+  const sub = S.paySub || 'slip';
+  v.innerHTML = `<div class="seg" style="margin-bottom:12px"><button data-ps="slip" class="${sub === 'slip' ? 'on' : ''}">Fiche de paye</button><button data-ps="exp" class="${sub === 'exp' ? 'on' : ''}">Frais commuting</button></div><div id="pv"></div>`;
+  $$('[data-ps]').forEach((b) => b.onclick = () => { S.paySub = b.dataset.ps; render(); });
+  if (sub === 'exp') return viewExpenses($('#pv'));
+  viewPayslip($('#pv'));
+}
+
+function addMonths(ym, k) {
+  const d = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 1 + k, 1));
+  return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1);
+}
+const monthName = (ym) => new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 1, 1)).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+
+const EXTRA_FIELDS = [
+  ['nightStops', "Nuits d'arrêt (night stop)"], ['positioning', 'Positionnements'], ['adtyShort', 'ADTY < 4 h'], ['adtyLong', 'ADTY ≥ 4 h'],
+  ['ground', 'Activité au sol (nominal)'], ['training', 'Formation au sol (nominal)'], ['snc', 'SNC acceptés'],
+  ['ddo', 'DDO'], ['ido', 'IDO'], ['wfly', 'WFLY / rachat jour de repos'],
+];
+
+function viewPayslip(v) {
+  if (!S.payMonth) S.payMonth = isoDate(new Date()).slice(0, 7);
+  const pm = S.payMonth, am = addMonths(pm, -1);
+  const prof = payProfile();
+  const fl = S.flights.filter((f) => f.date.startsWith(am) && isPast(f));
+  const du = S.duties.filter((d) => (d.date || '').startsWith(am));
+  const auto = autoCounts(fl, du, S.settings.base);
+  const extras = (S.payExtras || {})[am] || {};
+  const r = computePayslip({ profile: prof, payMonth: pm, flights: fl, extras, auto });
+  const money = (x) => fmtMoney(x, 'EUR');
+  v.innerHTML = `
+    <div class="pager">
+      <button class="btn" id="pmPrev">‹</button>
+      <div style="text-align:center"><b>Fiche de ${monthName(pm)}</b><div class="small muted">salaire de ${monthName(pm)} + variables de ${monthName(am)}</div></div>
+      <button class="btn" id="pmNext">›</button>
+    </div>
+    ${S.settings.rank ? '' : '<div class="warnbox" style="margin-bottom:10px">Grade non choisi : choisissez-le sur l\'écran Accueil (calcul fait en Captain par défaut).</div>'}
+    <div class="card">
+      <div class="spread"><div><h2 style="margin:0">Brut estimé</h2><div class="big">${money(r.gross)}</div></div>
+      <div style="text-align:right"><div class="small muted">Net payé estimé</div><div style="font-size:20px;font-weight:700" class="num">${money(r.paid)}</div></div></div>
+      <div class="small muted" style="margin-top:4px">${h(RANK_LABEL[prof.rank])} · ${h(REGIMES[prof.regime]?.label || '')} · bonus de loyauté ${r.loyalty} %</div>
+    </div>
+    <div class="card scrollx"><h2>Éléments de paie</h2><table class="t">
+      ${r.lines.map((l) => `<tr><td>${h(l.label)}<div class="small muted">${h(l.detail)}</div></td><td><b>${money(l.amount)}</b></td></tr>`).join('')}
+      <tr><td><b>Salaire brut</b></td><td><b>${money(r.gross)}</b></td></tr>
+      <tr><td>Net avant impôt (≈ ${prof.netRatio} % du brut)</td><td>${money(r.net)}</td></tr>
+      <tr><td>Prélèvement à la source (${prof.pasRate} %)</td><td>− ${money(r.pas)}</td></tr>
+      <tr><td>Uniforme / SAYE / autres nets</td><td>${money(r.bottom)}</td></tr>
+      <tr><td><b>Net payé estimé</b></td><td><b>${money(r.paid)}</b></td></tr>
+    </table>
+    <div class="small muted" style="margin-top:6px">Estimation d'après le Pilot Booklet SNPL (NAO2024). Les cotisations sont estimées avec les ratios de vos fiches (réglables dans Plus). Congés payés et régularisations non calculés.</div></div>
+    <div class="card"><h2>Activité de ${monthName(am)}</h2>
+      <div class="small muted" style="margin-bottom:8px">${r.sectors.length} secteur(s) volé(s) : ${Object.entries(r.bands).filter(([, n]) => n).map(([k, n]) => `${n} ${BAND_LABEL[k]}`).join(', ') || 'aucun'}. Valeurs détectées automatiquement : modifiez si besoin.</div>
+      <div class="grid2">${EXTRA_FIELDS.map(([k, l]) => `<label class="f">${l}${auto[k] != null ? ` <span class="muted">(auto ${auto[k]})</span>` : ''}<input type="number" min="0" step="1" data-x="${k}" value="${extras[k] ?? auto[k] ?? 0}"></label>`).join('')}
+        <label class="f">Autres éléments bruts (€)<input data-x="otherGross" inputmode="decimal" value="${extras.otherGross ?? ''}"></label>
+        <label class="f">Autres éléments nets (€)<input data-x="otherNet" inputmode="decimal" value="${extras.otherNet ?? ''}"></label></div>
+      <details style="margin-top:8px"><summary class="small">Détail des secteurs (distance grand cercle)</summary>
+        <table class="t">${r.sectors.map((s) => `<tr><td>${fmtDateShort(s.f.date)} ${h(s.f.dep)}-${h(s.f.arr)}</td><td>${Math.round(s.nm)} NM</td><td>${s.band}</td><td>${money(s.amount)}</td></tr>`).join('')}</table></details>
+    </div>`;
+  $('#pmPrev').onclick = () => { S.payMonth = addMonths(pm, -1); render(); };
+  $('#pmNext').onclick = () => { S.payMonth = addMonths(pm, 1); render(); };
+  $$('[data-x]').forEach((el) => el.onchange = async () => {
+    S.payExtras = S.payExtras || {};
+    const e = { ...(S.payExtras[am] || {}) };
+    const val = String(el.value).replace(',', '.');
+    e[el.dataset.x] = val === '' ? undefined : +val;
+    S.payExtras[am] = e;
+    await db.setMeta('payExtras', S.payExtras);
+    render();
+  });
+}
+
+// ---------------------------------------------------------------- FTL / DISCRETION
+function viewFtl(v) {
+  const t = now();
+  const flt = S.duties.filter((d) => d.code === 'FLT' && d.start).sort((a, b) => a.start - b.start);
+  const cand = flt.find((d) => (d.end || d.start) > t - 6 * 3600000) || flt[flt.length - 1];
+  const A = S.ftlAns || (S.ftlAns = {});
+  if (A.report == null && cand) {
+    A.report = pad2(Math.floor(localMinutes(cand.start, baseTz()) / 60)) + ':' + pad2(localMinutes(cand.start, baseTz()) % 60);
+    A.reportUtc = cand.start;
+    const x = fdpInfo(cand);
+    A.sectors = x ? x.sectors : 2;
+  }
+  const q = (id, label, opts) => `<div class="card"><div style="font-weight:600;margin-bottom:8px">${label}</div><div class="seg">${opts.map(([v2, l]) => `<button data-q="${id}" data-v="${v2}" class="${A[id] === v2 ? 'on' : ''}">${l}</button>`).join('')}</div></div>`;
+  let html = `<div class="card"><h2>Captain discretion</h2><div class="small muted">Répondez aux questions : le calcul s'affine à chaque réponse. Base : Pilot Booklet SNPL (OMA 7.2, Table I.3 / J.2).</div></div>`;
+  html += `<div class="card"><div style="font-weight:600;margin-bottom:8px">1. Heure de report (heure locale du lieu de report) et nombre de secteurs</div>
+    <div class="grid2"><label class="f">Report (local)<input type="time" id="fqRep" value="${h(A.report || '')}"></label>
+    <label class="f">Secteurs (prévus + ajoutés)<input type="number" id="fqSec" min="1" max="10" value="${A.sectors || 2}"></label></div>
+    ${cand ? `<div class="small muted">Prérempli avec votre duty du ${fmtDate(cand.date)} (report ${isoClock(new Date(cand.start))} UTC).</div>` : ''}</div>`;
+  html += q('ext', '2. Le FDP est-il un FDP étendu (lettre « e » sur le roster) ?', [['no', 'Non'], ['yes', 'Oui (Table J.2)']]);
+  let verdict = '', stop = false;
+  if (A.ext) {
+    html += q('known', '3. Le retard était-il connu au moment du report (visible dans AIMS / eCrew) ?', [['no', 'Non, imprévu'], ['yes', 'Oui, connu']]);
+    if (A.known === 'yes') { stop = true; verdict = `<div class="warnbox"><b>Discrétion impossible.</b> Un retard connu au report ne permet pas d'étendre le FDP max. Demandez un report différé (delayed reporting) ou une modification ; un équipage ne doit pas se présenter en sachant que la discrétion sera nécessaire.</div>`; }
+  }
+  if (A.known === 'no') {
+    html += q('fit', "4. L'équipage est-il apte (pas de fatigue excessive) ?", [['yes', 'Oui'], ['no', 'Non']]);
+    if (A.fit === 'no') { stop = true; verdict = `<div class="warnbox"><b>Pas de discrétion.</b> Annoncez à crewing : « The crew is not fit to extend FDP, I can not exercise my commander's discretion today. » Fatigue report recommandé.</div>`; }
+  }
+  if (A.fit === 'yes') {
+    html += q('sb', '5. Le duty a-t-il commencé par une réserve ?', [['none', 'Non'], ['home', 'Réserve domicile'], ['adty', 'ADTY aéroport']]);
+  }
+  if (A.sb) {
+    html += q('air', "6. Au moment où le dépassement apparaît, êtes-vous déjà en vol sur le dernier secteur ?", [['no', 'Non (au sol)'], ['yes', 'Oui, après décollage']]);
+  }
+  // computation
+  const rep = A.report ? hm(A.report) : null;
+  const sec = +A.sectors || 2;
+  let calc = '';
+  if (rep != null && A.ext) {
+    const ext = A.ext === 'yes';
+    const m = maxFdp(ftlTable(), rep, sec, ext);
+    const endMax = rep + m.min, endDisc = endMax + DISCRETION_MAX;
+    const clk = (x) => pad2(Math.floor(((x % 1440) + 1440) % 1440 / 60)) + ':' + pad2(((x % 1440) + 1440) % 1440 % 60) + (x >= 1440 ? ' (J+1)' : '');
+    calc = `<div class="card"><h2>Résultat</h2>
+      <div class="spread"><span>FDP max ${ext ? '(J.2 étendu)' : '(I.3)'} · report ${A.report} · ${sec} secteur(s)</span><b class="num">${fmtHM(m.min)}</b></div>
+      <div class="spread"><span>Entrée en discrétion à (on-block)</span><b class="num">${clk(endMax)} local</b></div>
+      <div class="spread"><span>Fin de la discrétion max (+2 h)</span><b class="num">${clk(endDisc)} local</b></div>
+      <div class="spread"><span>Fin de duty correspondante (+30 min)</span><span class="num">${clk(endDisc + POST_FLIGHT)} local</span></div>
+      ${ext && sec > 2 ? '<div class="warnbox small" style="margin-top:8px">FDP étendu : seulement 2 secteurs peuvent être planifiés ; d\'autres secteurs ne sont possibles qu\'en cas d\'imprévu survenu après le début du FDP.</div>' : ''}
+      ${A.sb === 'home' ? '<div class="warnbox small" style="margin-top:8px">Réserve domicile : limitée à 8 h (éviter plus de 18 h éveillé). La réduction éventuelle du FDP après réserve dépend de l\'OM-A 7.1.9 (non détaillée dans le booklet) : vérifiez le max FDP dans eCrew.</div>' : ''}
+      ${A.sb === 'adty' ? '<div class="warnbox small" style="margin-top:8px">ADTY : si vous calculez plus de 18 h éveillé à la fin du vol, prévenez crewing. Les règles de calcul ADTY + FDP (OM-A 7.1.9.2) ne figurent pas dans le booklet : vérifiez le max FDP dans eCrew.</div>' : ''}
+      ${A.air === 'yes' ? '<div class="warnbox small" style="margin-top:8px"><b>Dernier secteur déjà en vol :</b> si les 2 h sont dépassées à cause d\'un imprévu après le décollage, le vol peut continuer vers la destination prévue ou le dégagement.</div>' : ''}
+      <ul class="small" style="margin:10px 0 0;padding-left:18px">
+        <li>Discrétion utilisée → un EDR est créé automatiquement dans eCrew : indiquez la cause (retard, marge faible, réserve…).</li>
+        <li>Discrétion de plus de 1 h (Table I.3) ou plus de 14 h de duty → chambre d'hôtel à l'aéroport sur demande.</li>
+        <li>Fin de duty après 00:00 locale avant un jour off → WIDO (DDO jusqu'à 01:29, IDO à partir de 01:30).</li>
+        <li>Vous pouvez aussi réduire le FDP ou augmenter le repos (commander's discretion) en cas de fatigue.</li>
+      </ul></div>`;
+  }
+  html += (stop ? verdict : '') + calc;
+  html += `<details class="card"><summary class="small"><b>Table I.3 utilisée</b> — à vérifier avec DocuNet</summary>
+    <div class="warnbox small" style="margin:8px 0">Le booklet renvoie à la Table I.3 de DocuNet sans la reproduire. Les valeurs ci-dessous viennent de la CAP 371 (Table A), dont le schéma français est issu. Corrigez-les avec la vraie Table I.3 (heures h:mm, colonnes = nombre de secteurs 1 à 8+).</div>
+    <div class="scrollx"><table class="t" id="i3"><tr><th>Report local</th>${[1, 2, 3, 4, 5, 6, 7, 8].map((n) => `<th>${n}${n === 8 ? '+' : ''}</th>`).join('')}</tr>
+    ${ftlTable().map((r, i) => `<tr><td>${r.from}–${r.to}</td>${r.fdp.map((x, j) => `<td><input data-i3="${i}:${j}" value="${x}" style="width:62px;padding:4px"></td>`).join('')}</tr>`).join('')}</table></div>
+    <div class="row" style="margin-top:8px"><button class="btn" id="i3Save">Enregistrer la table</button><button class="btn" id="i3Reset">Valeurs par défaut</button></div></details>`;
+  v.innerHTML = html;
+  $$('[data-q]').forEach((b) => b.onclick = () => {
+    const order = ['ext', 'known', 'fit', 'sb', 'air'];
+    const changed = A[b.dataset.q] !== b.dataset.v;
+    A[b.dataset.q] = b.dataset.v;
+    if (changed) for (const k of order.slice(order.indexOf(b.dataset.q) + 1)) delete A[k];
+    render();
+  });
+  $('#fqRep').onchange = (e) => { A.report = e.target.value; render(); };
+  $('#fqSec').onchange = (e) => { A.sectors = +e.target.value || 1; render(); };
+  $('#i3Save').onclick = async () => {
+    const tbl = structuredClone(ftlTable());
+    let bad = false;
+    $$('[data-i3]').forEach((el) => {
+      const [i, j] = el.dataset.i3.split(':').map(Number);
+      if (!/^\d{1,2}:\d{2}$/.test(el.value.trim())) bad = true; else tbl[i].fdp[j] = el.value.trim().padStart(5, '0');
+    });
+    if (bad) return toast('Format attendu h:mm');
+    S.ftlTable = tbl; await db.setMeta('ftlTable', tbl); toast('Table I.3 enregistrée'); render();
+  };
+  $('#i3Reset').onclick = async () => { S.ftlTable = null; await db.setMeta('ftlTable', null); render(); };
+}
+
 // ---------------------------------------------------------------- COMMUTING EXPENSES
 const CURRENCIES = ['EUR', 'MAD', 'GBP', 'CHF', 'USD'];
 /** Fiscal year containing ISO date d (fyStart = first month, 1-12). Returns the start year. */
@@ -853,6 +1088,20 @@ function viewMore(v) {
     <label class="f">Devise par défaut<select id="sCur">${CURRENCIES.map((c) => `<option ${c === S.settings.currency ? 'selected' : ''}>${c}</option>`).join('')}</select></label></div>
     <button class="btn" id="sSave">Enregistrer</button></div>
 
+  <div class="card"><h2>Paye — réglages</h2>
+    <p class="small muted" style="margin-top:0">Grade, régime et ancienneté se règlent sur l'écran Accueil. Les ratios servent à estimer le net à partir du brut (reprenez-les sur une fiche récente : net avant impôt ÷ brut, net imposable ÷ brut).</p>
+    <div class="grid2">
+      <label class="f">Net avant impôt / brut (%)<input id="pNet" inputmode="decimal" value="${h(String(S.settings.netRatio ?? 81))}"></label>
+      <label class="f">Net imposable / brut (%)<input id="pTax" inputmode="decimal" value="${h(String(S.settings.taxableRatio ?? 84.4))}"></label>
+      <label class="f">Taux PAS (%)<input id="pPas" inputmode="decimal" value="${h(String(S.settings.pasRate ?? 0))}"></label>
+      <label class="f">Indemnité uniforme (€)<input id="pUni" inputmode="decimal" value="${h(String(S.settings.uniform ?? 180))}"></label>
+      <label class="f">SAYE / retenues nettes (€)<input id="pSaye" inputmode="decimal" value="${h(String(S.settings.saye ?? 0))}"></label>
+      <label class="f">Bonus de loyauté forcé (%)<input id="pLoy" inputmode="decimal" placeholder="auto" value="${h(String(S.settings.loyaltyOverride ?? ''))}"></label>
+      <label class="f">Salaire de base mensuel forcé (€)<input id="pBasic" inputmode="decimal" placeholder="auto" value="${h(String(S.settings.basicOverride ?? ''))}"></label>
+      <div><label class="check" style="margin-top:17px"><input type="checkbox" id="p90" ${S.settings.newCommand90 ? 'checked' : ''}> 90 % (6 premiers mois)</label></div>
+    </div>
+    <button class="btn" id="pPaySave">Enregistrer</button></div>
+
   <div class="card"><h2>Heures antérieures (report)</h2>
     <p class="small muted" style="margin-top:0">Heures effectuées avant le premier vol du carnet. Elles s'ajoutent aux totaux et au report de la page 1. Format h:mm.</p>
     <div class="grid3">${[['block', 'Total'], ['pic', 'PIC'], ['cop', 'Copilote'], ['night', 'Nuit'], ['ifr', 'IFR'], ['mp', 'Multi-pilote'], ['se', 'SE'], ['me', 'ME'], ['sim', 'Simulateur']]
@@ -892,6 +1141,12 @@ function viewMore(v) {
     S.prior = Object.values(pr).some(Boolean) ? pr : null;
     await db.setMeta('prior', S.prior);
     toast('Heures antérieures enregistrées');
+  };
+  $('#pPaySave').onclick = async () => {
+    const num = (id) => { const x = String($(id).value).trim().replace(',', '.'); return x === '' ? '' : +x; };
+    Object.assign(S.settings, { netRatio: num('#pNet') || 81, taxableRatio: num('#pTax') || 84.4, pasRate: num('#pPas') || 0, uniform: num('#pUni'),
+      saye: num('#pSaye') || 0, loyaltyOverride: num('#pLoy'), basicOverride: num('#pBasic'), newCommand90: $('#p90').checked });
+    await saveSettings(); toast('Réglages paye enregistrés');
   };
   $('#bkJson').onclick = backupJson;
   $('#bkRestore').onchange = (e) => restoreJson(e.target.files[0]);
@@ -1107,7 +1362,7 @@ function download(blob, name) {
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
 async function backupJson() {
-  const data = { app: 'carnet-de-vol', version: 1, exported: new Date().toISOString(), settings: S.settings, prior: S.prior, flights: S.flights, duties: S.duties, expenses: S.expenses };
+  const data = { app: 'carnet-de-vol', version: 1, exported: new Date().toISOString(), settings: S.settings, prior: S.prior, flights: S.flights, duties: S.duties, expenses: S.expenses, payExtras: S.payExtras, ftlTable: S.ftlTable };
   download(new Blob([JSON.stringify(data)], { type: 'application/json' }), `carnet-sauvegarde-${isoDate(new Date())}.json`);
   await db.setMeta('lastBackup', Date.now());
 }
@@ -1128,6 +1383,8 @@ async function restoreData(data) {
     await db.putMany('flights', data.flights);
     await db.putMany('duties', data.duties || []);
     S.flights = data.flights; S.duties = data.duties || [];
+    if (data.payExtras) { S.payExtras = data.payExtras; await db.setMeta('payExtras', S.payExtras); }
+    if (data.ftlTable) { S.ftlTable = data.ftlTable; await db.setMeta('ftlTable', S.ftlTable); }
     if (Array.isArray(data.expenses)) { await db.clear('expenses'); await db.putMany('expenses', data.expenses); S.expenses = data.expenses; }
     S.settings = { ...S.settings, ...(data.settings || {}) }; await saveSettings();
     S.prior = data.prior || null; await db.setMeta('prior', S.prior);
