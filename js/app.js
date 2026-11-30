@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '29';
+export const APP_VERSION = '30';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -913,7 +913,12 @@ function viewFtl(v) {
     if (A.fit === 'no') { stop = true; verdict = `<div class="warnbox"><b>Pas de discrétion.</b> Annoncez à crewing : « The crew is not fit to extend FDP, I can not exercise my commander's discretion today. » Fatigue report recommandé.</div>`; }
   }
   if (A.fit === 'yes') {
-    html += q('sb', '5. Le duty a-t-il commencé par une réserve ?', [['none', 'Non'], ['home', 'Réserve domicile'], ['adty', 'ADTY aéroport']]);
+    html += q('sb', '5. Le duty a-t-il commencé par une réserve ?', [['none', 'Non'], ['home', 'Réserve domicile'], ['astb', 'Airport standby (salle de repos)'], ['adty', 'Airport duty (ADTY)']]);
+    if (A.sb && A.sb !== 'none') {
+      html += `<div class="card"><div style="font-weight:600;margin-bottom:8px">5 bis. Début de la ${A.sb === 'home' ? 'réserve domicile' : A.sb === 'astb' ? 'réserve aéroport' : 'airport duty'} (heure locale)</div>
+        <label class="f">Début<input type="time" id="fqSbStart" value="${h(A.sbStart || '')}"></label>
+        ${A.sb === 'home' ? `<label class="check"><input type="checkbox" id="fqSbShort" ${A.sbShort ? 'checked' : ''}> Appelé 2 h ou moins avant le report, réserve et report entre 22:00 et 08:00</label>` : ''}</div>`;
+    }
   }
   if (A.sb) {
     html += q('air', "6. Au moment où le dépassement apparaît, êtes-vous déjà en vol sur le dernier secteur ?", [['no', 'Non (au sol)'], ['yes', 'Oui, après décollage']]);
@@ -924,22 +929,54 @@ function viewFtl(v) {
   let calc = '';
   if (rep != null && A.ext) {
     const ext = A.ext === 'yes';
-    const m = maxFdp(ftlTable(), rep, sec, ext);
-    const endMax = rep + m.min, endDisc = endMax + DISCRETION_MAX;
+    const m0 = maxFdp(ftlTable(), rep, sec, ext);
+    const m = { ...m0 };
+    // OM-A 7.1.9 (Austrian AOC): standby before the FDP
+    let base = rep, sbNote = '';
+    const S0 = A.sbStart ? hm(A.sbStart) : null;
+    if (A.sb && A.sb !== 'none' && S0 != null) {
+      const D = ((rep - S0) % 1440 + 1440) % 1440; // standby duration until report
+      const inNight = (t) => { const x = ((t % 1440) + 1440) % 1440; return x >= 1320 || x < 480; };
+      if (A.sb === 'home') {
+        let counted = D;
+        const nightCase = A.sbShort && inNight(S0) && inNight(rep);
+        if (nightCase) {
+          // time between 23:00 and 07:00 does not count towards the reduction (OM-A 7.1.9.3 §9)
+          let night = 0;
+          for (let t = 0; t < D; t++) { const x = (S0 + t) % 1440; if (x >= 1380 || x < 420) night++; }
+          counted = D - night;
+        }
+        const band = nightCase ? m0.min : Math.min(m0.min, maxFdp(ftlTable(), S0, sec, ext).min);
+        const red = Math.max(0, counted - 360);
+        m.min = band - red;
+        sbNote = `Réserve domicile depuis ${A.sbStart} (${fmtHM(D)} jusqu'au report). ${nightCase ? 'Appel court de nuit : le FDP est déterminé par l\'heure de report et les heures 23:00-07:00 ne comptent pas. ' : `Tranche horaire : la plus limitante entre le début de réserve et le report (${fmtHM(band)}). `}${red ? `Réserve au-delà de 6 h : FDP max réduit de ${fmtHM(red)}.` : 'Report dans les 6 premières heures : pas de réduction.'}${D > 480 ? ' Attention : réserve domicile planifiée 8 h maximum.' : ''} Limite : réserve domicile + airport duty 12 h 30, et pas plus de 18 h éveillé.`;
+      } else if (A.sb === 'astb') {
+        const red = Math.max(0, D - 240);
+        const cap = 960 - D;
+        m.min = Math.min(m0.min - red, cap);
+        sbNote = `Airport standby depuis ${A.sbStart} (${fmtHM(D)}). ${red ? `Au-delà de 4 h : FDP max réduit de ${fmtHM(red)}. ` : 'Moins de 4 h : pas de réduction. '}Airport standby + FDP limités à 16 h${m.min === cap ? ' : c\'est cette limite qui s\'applique' : ''}.`;
+      } else {
+        base = S0 <= rep ? S0 : S0 - 1440;
+        m.min = maxFdp(ftlTable(), S0, sec, ext).min;
+        sbNote = `Airport duty depuis ${A.sbStart} : le FDP compte en entier depuis le début de l'ADTY et sa tranche horaire est celle du début de l'ADTY (OM-A 7.1.9.2 / 7.1.9.4.1.2).`;
+      }
+    }
+    const endMax = base + m.min, endDisc = endMax + DISCRETION_MAX;
     const clk = (x) => pad2(Math.floor(((x % 1440) + 1440) % 1440 / 60)) + ':' + pad2(((x % 1440) + 1440) % 1440 % 60) + (x >= 1440 ? ' (J+1)' : '');
     calc = `<div class="card"><h2>Résultat</h2>
-      <div class="spread"><span>FDP max ${ext && !m.na ? '(J.2 étendu)' : '(I.3)'} · report ${A.report} · ${sec} secteur(s)</span><b class="num">${fmtHM(m.min)}</b></div>
+      <div class="spread"><span>FDP max ${ext && !m.na ? '(J.2 étendu)' : '(I.3)'} · report ${A.report} · ${sec} secteur(s)${m.min !== m0.min ? ` · après réserve (table : ${fmtHM(m0.min)})` : ''}</span><b class="num">${fmtHM(m.min)}</b></div>
+      ${sbNote ? `<div class="small muted" style="margin:4px 0 6px">${h(sbNote)}</div>` : ''}
       <div class="spread"><span>Entrée en discrétion à (on-block)</span><b class="num">${clk(endMax)} local</b></div>
       <div class="spread"><span>Fin de la discrétion max (+2 h)</span><b class="num">${clk(endDisc)} local</b></div>
       <div class="spread"><span>Fin de duty correspondante (+30 min)</span><span class="num">${clk(endDisc + POST_FLIGHT)} local</span></div>
       ${ext && m.na ? `<div class="warnbox small" style="margin-top:8px"><b>Pas de FDP étendu possible</b> (Table J.2 : N/A ${sec > 2 ? 'au-delà de 2 secteurs planifiés' : 'pour un report ' + h(A.report)}) : le FDP max reste celui de la Table I.3.${sec > 2 ? " D'autres secteurs ne sont possibles qu'en cas d'imprévu survenu après le début du FDP." : ''}</div>` : ''}
-      ${A.sb === 'home' ? '<div class="warnbox small" style="margin-top:8px">Réserve domicile : limitée à 8 h (éviter plus de 18 h éveillé). La réduction éventuelle du FDP après réserve dépend de l\'OM-A 7.1.9 (non détaillée dans le booklet) : vérifiez le max FDP dans eCrew.</div>' : ''}
-      ${A.sb === 'adty' ? '<div class="warnbox small" style="margin-top:8px">ADTY : si vous calculez plus de 18 h éveillé à la fin du vol, prévenez crewing. Les règles de calcul ADTY + FDP (OM-A 7.1.9.2) ne figurent pas dans le booklet : vérifiez le max FDP dans eCrew.</div>' : ''}
+      ${A.sb && A.sb !== 'none' && S0 == null ? '<div class="warnbox small" style="margin-top:8px">Indiquez l\'heure de début de la réserve (question 5 bis) pour appliquer les règles OM-A 7.1.9.</div>' : ''}
       ${A.air === 'yes' ? '<div class="warnbox small" style="margin-top:8px"><b>Dernier secteur déjà en vol :</b> si les 2 h sont dépassées à cause d\'un imprévu après le décollage, le vol peut continuer vers la destination prévue ou le dégagement.</div>' : ''}
       <ul class="small" style="margin:10px 0 0;padding-left:18px">
         <li>Discrétion utilisée → un EDR est créé automatiquement dans eCrew : indiquez la cause (retard, marge faible, réserve…).</li>
         <li>Discrétion de plus de 1 h (Table I.3) ou plus de 14 h de duty → chambre d'hôtel à l'aéroport sur demande.</li>
         <li>Fin de duty après 00:00 locale avant un jour off → WIDO (DDO jusqu'à 01:29, IDO à partir de 01:30).</li>
+        <li>Le repos suivant peut être réduit par discrétion, mais jamais sous 10 h (OM-A 7.1.5.4.5).</li>
         <li>Vous pouvez aussi réduire le FDP ou augmenter le repos (commander's discretion) en cas de fatigue.</li>
       </ul></div>`;
   }
@@ -960,6 +997,8 @@ function viewFtl(v) {
     render();
   });
   $('#fqRep').onchange = (e) => { A.report = e.target.value; render(); };
+  if ($('#fqSbStart')) $('#fqSbStart').onchange = (e) => { A.sbStart = e.target.value; render(); };
+  if ($('#fqSbShort')) $('#fqSbShort').onchange = (e) => { A.sbShort = e.target.checked; render(); };
   $('#fqSec').onchange = (e) => { A.sectors = +e.target.value || 1; render(); };
   $('#i3Save').onclick = async () => {
     const tbl = structuredClone(ftlTable());
