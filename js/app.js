@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '25';
+export const APP_VERSION = '26';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -556,13 +556,13 @@ function easaPageHtml(pages, p, cum) {
       <td>${fmtDateShort(f.date)}</td><td>${h(f.simType || 'FSTD')}</td><td>${fmtHM(f.simMin)}</td><td class="l">${h(f.remarks || '')}</td></tr>`;
     }
     const et = engineTimes(f), ft = functionTimes(f);
-    const rem = [f.flightNo, f.training ? 'TRG' : '', f.role === 'PICUS' ? 'PICUS' : '', f.remarks].filter(Boolean).join(' · ');
+    const rem = [otherPilots(f), f.remarks].filter(Boolean).join(' · ');
     return `<tr><td>${fmtDateShort(f.date)}</td>
       <td>${h(aptCode(f.dep))}</td><td>${isoClock(new Date(f.off)).replace(':', '')}</td>
       <td>${h(aptCode(f.arr))}</td><td>${isoClock(new Date(f.on)).replace(':', '')}</td>
       <td class="l">${h(typeName(f))}</td><td class="l">${h(f.reg || '')}</td>
       <td>${tm(et.se)}</td><td>${tm(et.me)}</td><td>${tm(et.mp)}</td><td>${tm(f.block)}</td>
-      <td class="l nm">${h(f.picName === 'SELF' ? 'SELF' : titleCase(f.picName || ''))}${otherPilots(f) ? `<div class="op">${h(otherPilots(f))}</div>` : ''}</td>
+      <td class="l nm">${h(f.picName === 'SELF' ? 'SELF' : titleCase(f.picName || ''))}</td>
       <td>${f.ldgDay || ''}</td><td>${f.ldgNight || ''}</td>
       <td>${tm(f.night)}</td><td>${tm(f.ifr ? f.block : 0)}</td>
       <td>${tm(ft.pic)}</td><td>${tm(ft.cop)}</td><td>${tm(ft.dual)}</td><td>${tm(ft.ins)}</td>
