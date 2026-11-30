@@ -14,6 +14,8 @@ const TIME = /^\d{2}:\d{2}$/;
 const DOW = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun|Lun|Mar|Mer|Jeu|Ven|Sam|Dim)\.?$/i;
 const APT = /^[A-Z]{3}$/;
 const TYPE = /^\[([A-Z0-9]{2,4})\]$/;
+/** Simulator / FSTD activity codes. */
+export const isSimCode = (c) => /^(SIM|FFS|FSTD|OPC|LPC|LOE|LOFT|LST|FTD)/i.test(String(c || ''));
 export const OFF_CODES = new Set(['D/O', 'OFF', 'DO', 'LVE', 'AL', 'ALV', 'SICK', 'SIC', 'X', 'ROFF', 'BLK', 'UL', 'PL', 'PART', 'FREE', 'RDO', 'GD', 'NA']);
 const CABIN = new Set(['PU', 'FA', 'SC', 'CC', 'CSD', 'CS', 'FS', 'PUR', 'SCCM', 'CCM', 'SA', 'FAX']);
 

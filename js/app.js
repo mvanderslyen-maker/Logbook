@@ -4,21 +4,23 @@ import { loadAirportsText, airport } from './airports.js';
 import { setFleet, fleetList, fleetLookup, typeInfo, canonType, prettyReg, TYPES } from './types.js';
 import { finalize, isPast, functionTimes, engineTimes, dedupKey } from './flight.js';
 import { parseLegacy, csvToRows } from './legacy.js';
-import { parseRoster, pdfToItems } from './roster.js';
+import { parseRoster, pdfToItems, isSimCode } from './roster.js';
 import * as ST from './stats.js';
 import {
   fmtHM, fmtHMBig, fmtDate, fmtDateShort, isoDate, isoClock, escapeHtml as h, uid, DAY,
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '9';
+export const APP_VERSION = '10';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
 const S = {
   flights: [],
   duties: [],
-  settings: { selfName: '', selfId: '', base: '', easaLines: 14, aptCode: 'IATA', theme: 'auto', window: 28, customDays: 60 },
+  expenses: [],
+  expYear: null,
+  settings: { fyStart: 1, currency: 'EUR', selfName: '', selfId: '', base: '', easaLines: 14, aptCode: 'IATA', theme: 'auto', window: 28, customDays: 60 },
   prior: null, // previous experience brought forward
   tab: 'home',
   flightsQuery: '',
@@ -39,6 +41,7 @@ async function boot() {
   setFleet(fleet);
   S.flights = await db.all('flights');
   S.duties = await db.all('duties');
+  S.expenses = await db.all('expenses');
   S.settings = { ...S.settings, ...(await db.getMeta('settings', {})) };
   S.prior = await db.getMeta('prior', null);
   const extraFleet = await db.getMeta('fleetExtra', {});
@@ -92,7 +95,7 @@ function go(tab) {
 function render() {
   const v = $('#view');
   $('#topActions').innerHTML = '';
-  ({ home: viewHome, flights: viewFlights, easa: viewEasa, stats: viewStats, more: viewMore }[S.tab] || viewHome)(v);
+  ({ home: viewHome, flights: viewFlights, easa: viewEasa, stats: viewStats, more: viewMore, expenses: viewExpenses }[S.tab] || viewHome)(v);
 }
 
 const now = () => Date.now();
@@ -144,7 +147,7 @@ function viewHome(v) {
   const base = S.settings.base;
   const baseTz = base ? tzName(base) : null;
   // next duty
-  const upcoming = S.duties.filter((d) => !d.off && d.start && (d.end || d.start) > t).sort((a, b) => a.start - b.start);
+  const upcoming = S.duties.filter((d) => (d.code === 'FLT' || isSimCode(d.code)) && d.start && (d.end || d.start) > t).sort((a, b) => a.start - b.start);
   const cur = upcoming.find((d) => d.start <= t);
   const next = upcoming.find((d) => d.start > t);
   const dutyCard = (d, label) => {
@@ -155,7 +158,7 @@ function viewHome(v) {
       <div class="spread"><div>
         <div class="big">${isoClock(new Date(d.start))} <span class="small muted">UTC</span></div>
         <div class="small">${h(fmtDay(d.start, 'UTC'))}${baseTz ? ` · ${fmtLocal(d.start, baseTz)} heure ${h(base)}` : ''} · ${fmtLocal(d.start)} ici</div>
-      </div><div style="text-align:right"><span class="badge ${d.code === 'FLT' ? 'ok' : ''}">${h(d.code === 'FLT' ? 'VOL' : d.code)}</span><div class="small muted" style="margin-top:4px">${until(d.start)}</div></div></div>
+      </div><div style="text-align:right"><span class="badge ${d.code === 'FLT' ? 'ok' : ''}">${h(d.code === 'FLT' ? 'VOL' : 'SIMU ' + d.code)}</span><div class="small muted" style="margin-top:4px">${until(d.start)}</div></div></div>
       ${fls.length ? `<div class="small" style="margin-top:8px">${fls.map((f) => `${h(f.flightNo)} ${h(f.dep)}→${h(f.arr)} ${isoClock(new Date(f.off))}–${isoClock(new Date(f.on))}`).join('<br>')}</div>` : ''}
       ${d.end ? `<div class="small muted" style="margin-top:6px">Fin de service ${isoClock(new Date(d.end))} UTC</div>` : ''}
     </div>`;
@@ -163,7 +166,7 @@ function viewHome(v) {
   let dutyHtml = '';
   if (cur) dutyHtml += dutyCard(cur, 'En service');
   if (next) dutyHtml += dutyCard(next, 'Prochain duty');
-  if (!cur && !next) dutyHtml = `<div class="card"><h2>Prochain duty</h2><div class="muted">Aucun duty à venir. Importez votre prochain roster (onglet Plus).</div></div>`;
+  if (!cur && !next) dutyHtml = `<div class="card"><h2>Prochain duty</h2><div class="muted">Aucun vol ni simulateur à venir. Importez votre prochain roster (onglet Plus).</div></div>`;
 
   // window totals
   const w = S.settings.window === 'custom' ? +S.settings.customDays || 30 : S.settings.window;
@@ -708,6 +711,126 @@ function viewStats(v) {
   }
 }
 
+// ---------------------------------------------------------------- COMMUTING EXPENSES
+const CURRENCIES = ['EUR', 'MAD', 'GBP', 'CHF', 'USD'];
+/** Fiscal year containing ISO date d (fyStart = first month, 1-12). Returns the start year. */
+function fyOf(d) {
+  const y = +d.slice(0, 4), m = +d.slice(5, 7);
+  const st = +S.settings.fyStart || 1;
+  return m >= st ? y : y - 1;
+}
+function fyLabel(y) {
+  const st = +S.settings.fyStart || 1;
+  return st === 1 ? String(y) : `${y}-${y + 1}`;
+}
+function fyRange(y) {
+  const st = +S.settings.fyStart || 1;
+  const from = `${y}-${pad2(st)}-01`;
+  const end = new Date(Date.UTC(y + 1, st - 1, 0));
+  return [from, isoDate(end)];
+}
+const fmtMoney = (n, cur) => {
+  try { return new Intl.NumberFormat('fr-FR', { style: 'currency', currency: cur || 'EUR' }).format(n || 0); } catch (e) { return (n || 0).toFixed(2) + ' ' + cur; }
+};
+
+function viewExpenses(v) {
+  if (S.expYear == null) S.expYear = fyOf(isoDate(new Date()));
+  const y = S.expYear;
+  const [from, to] = fyRange(y);
+  const list = S.expenses.filter((e) => e.date >= from && e.date <= to).sort((a, b) => b.date.localeCompare(a.date));
+  const byCur = new Map();
+  for (const e of list) byCur.set(e.currency || 'EUR', (byCur.get(e.currency || 'EUR') || 0) + (+e.cost || 0));
+  $('#topActions').innerHTML = '<button id="expExp">Exporter</button>';
+  v.innerHTML = `
+    <div class="pager">
+      <button class="btn" id="eyPrev">‹</button>
+      <div style="text-align:center"><b>Année fiscale ${fyLabel(y)}</b><div class="small muted">${fmtDate(from)} – ${fmtDate(to)}</div></div>
+      <button class="btn" id="eyNext">›</button>
+    </div>
+    <div class="card"><h2>Total des frais de commuting</h2>
+      <div class="row" style="gap:18px">${byCur.size ? [...byCur].map(([c, t]) => `<div class="big">${h(fmtMoney(t, c))}</div>`).join('') : `<div class="big">${h(fmtMoney(0, S.settings.currency || 'EUR'))}</div>`}</div>
+      <div class="small muted" style="margin-top:4px">${list.length} trajet(s)</div></div>
+    <div class="card" style="padding:0 12px"><ul class="list">${list.map((e) => `
+      <li><div class="fl" data-exp="${e.id}">
+        <div class="d"><b>${e.date.slice(8)}</b>${monAbbr(e.date)}</div>
+        <div><div class="r">${h(e.dep)} → ${h(e.arr)} <span class="muted small">${h(e.flightNo || '')}</span></div>
+          <div class="s">${e.ticket ? 'Réf. ' + h(e.ticket) : 'sans référence'}${e.note ? ' · ' + h(e.note) : ''}</div></div>
+        <div class="t">${h(fmtMoney(+e.cost, e.currency))}</div></div></li>`).join('')}</ul>
+      ${list.length ? '' : '<div class="empty">Aucun frais sur cette année fiscale.<br>Appuyez sur + pour ajouter un trajet.</div>'}</div>
+    <button class="fab" id="expAdd" aria-label="Ajouter un frais">+</button>`;
+  $('#eyPrev').onclick = () => { S.expYear--; render(); };
+  $('#eyNext').onclick = () => { S.expYear++; render(); };
+  $('#expAdd').onclick = () => editExpense(null);
+  $$('[data-exp]').forEach((el) => el.onclick = () => editExpense(el.dataset.exp));
+  $('#expExp').onclick = () => exportExpenses(list, y);
+}
+
+function editExpense(id, preset) {
+  const orig = id ? S.expenses.find((e) => e.id === id) : null;
+  const last = S.expenses.slice().sort((a, b) => b.date.localeCompare(a.date))[0];
+  const e = orig ? { ...orig } : {
+    id: uid(), date: isoDate(new Date()), flightNo: '', dep: '', arr: '', ticket: '', cost: '',
+    currency: (last && last.currency) || S.settings.currency || 'EUR', note: '', ...(preset || {}),
+  };
+  openDlg(orig ? 'Frais de commuting' : 'Nouveau frais de commuting', `<div class="dlg-b">
+    <div class="grid2"><label class="f">Date<input type="date" id="eDate" value="${e.date}"></label>
+      <label class="f">N° de vol<input id="eNo" value="${h(e.flightNo)}" autocapitalize="characters"></label></div>
+    <div class="grid2"><label class="f">Départ<input id="eDep" value="${h(e.dep)}" autocapitalize="characters" maxlength="4"></label>
+      <label class="f">Arrivée<input id="eArr" value="${h(e.arr)}" autocapitalize="characters" maxlength="4"></label></div>
+    <label class="f">Référence du billet<input id="eTicket" value="${h(e.ticket)}" autocapitalize="characters"></label>
+    <div class="grid2"><label class="f">Coût<input id="eCost" inputmode="decimal" placeholder="0,00" value="${e.cost === '' ? '' : String(e.cost).replace('.', ',')}"></label>
+      <label class="f">Devise<select id="eCur">${CURRENCIES.map((c) => `<option ${c === e.currency ? 'selected' : ''}>${c}</option>`).join('')}</select></label></div>
+    <label class="f">Note<input id="eNote" value="${h(e.note)}"></label>
+    ${orig ? '' : '<button class="btn block" id="eRet" type="button">↩ Enregistrer et saisir le retour</button>'}
+  </div>`, `${orig ? '<button class="btn danger" id="eDel">Supprimer</button>' : ''}<button class="btn primary" id="eSave">Enregistrer</button>`);
+  const read = () => ({
+    ...e, date: $('#eDate').value, flightNo: $('#eNo').value.trim().toUpperCase(), dep: $('#eDep').value.trim().toUpperCase(),
+    arr: $('#eArr').value.trim().toUpperCase(), ticket: $('#eTicket').value.trim(),
+    cost: Math.round((parseFloat(String($('#eCost').value).replace(',', '.')) || 0) * 100) / 100,
+    currency: $('#eCur').value, note: $('#eNote').value.trim(),
+  });
+  const save = async (x) => {
+    if (!x.date || !x.dep || !x.arr) { toast('Date, départ et arrivée requis'); return false; }
+    await db.put('expenses', x);
+    const i = S.expenses.findIndex((z) => z.id === x.id);
+    if (i >= 0) S.expenses[i] = x; else S.expenses.push(x);
+    S.expYear = fyOf(x.date);
+    return true;
+  };
+  $('#eSave').onclick = async () => { if (await save(read())) { closeDlg(); toast('Frais enregistré'); render(); } };
+  if ($('#eRet')) $('#eRet').onclick = async () => {
+    const x = read();
+    if (!(await save(x))) return;
+    render();
+    editExpense(null, { date: x.date, dep: x.arr, arr: x.dep, ticket: x.ticket, currency: x.currency });
+    toast('Aller enregistré, saisissez le retour');
+  };
+  if (orig) $('#eDel').onclick = async () => {
+    if (!confirm('Supprimer ce frais ?')) return;
+    await db.del('expenses', e.id);
+    S.expenses = S.expenses.filter((z) => z.id !== e.id);
+    closeDlg(); toast('Supprimé'); render();
+  };
+}
+
+function exportExpenses(list, y) {
+  const rows = [['Date', 'N° vol', 'Départ', 'Arrivée', 'Référence billet', 'Coût', 'Devise', 'Note'],
+    ...list.slice().sort((a, b) => a.date.localeCompare(b.date)).map((e) => [fmtDate(e.date), e.flightNo, e.dep, e.arr, e.ticket, +e.cost || 0, e.currency, e.note])];
+  const totals = new Map();
+  for (const e of list) totals.set(e.currency, (totals.get(e.currency) || 0) + (+e.cost || 0));
+  rows.push([]);
+  for (const [c, t] of totals) rows.push(['TOTAL', '', '', '', '', Math.round(t * 100) / 100, c, '']);
+  const name = `frais-commuting-${fyLabel(y)}`;
+  if (window.XLSX) {
+    const ws = window.XLSX.utils.aoa_to_sheet(rows);
+    ws['!cols'] = [{ wch: 11 }, { wch: 9 }, { wch: 7 }, { wch: 7 }, { wch: 18 }, { wch: 10 }, { wch: 6 }, { wch: 24 }];
+    const wb = window.XLSX.utils.book_new();
+    window.XLSX.utils.book_append_sheet(wb, ws, 'Frais ' + fyLabel(y));
+    const out = window.XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+    download(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name + '.xlsx');
+  }
+}
+
 // ---------------------------------------------------------------- MORE: import / settings / backup
 function viewMore(v) {
   const p = S.prior || {};
@@ -726,6 +849,8 @@ function viewMore(v) {
     <label class="f">Lignes par page EASA<input id="sLines" type="number" min="5" max="40" value="${S.settings.easaLines}"></label></div>
     <div class="grid2"><label class="f">Codes aéroports (carnet)<select id="sApt"><option ${S.settings.aptCode === 'IATA' ? 'selected' : ''}>IATA</option><option ${S.settings.aptCode === 'ICAO' ? 'selected' : ''}>ICAO</option></select></label>
     <label class="f">Thème<select id="sTheme">${[['auto', 'Automatique'], ['light', 'Clair'], ['dark', 'Sombre']].map(([k, l]) => `<option value="${k}" ${S.settings.theme === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+    <div class="grid2"><label class="f">Début de l'année fiscale (frais)<select id="sFy">${['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'].map((m, i) => `<option value="${i + 1}" ${+S.settings.fyStart === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
+    <label class="f">Devise par défaut<select id="sCur">${CURRENCIES.map((c) => `<option ${c === S.settings.currency ? 'selected' : ''}>${c}</option>`).join('')}</select></label></div>
     <button class="btn" id="sSave">Enregistrer</button></div>
 
   <div class="card"><h2>Heures antérieures (report)</h2>
@@ -743,7 +868,7 @@ function viewMore(v) {
       <button class="btn" id="bkXlsx">⬇ Export Excel</button>
       <button class="btn" id="bkCsv">⬇ Export CSV</button>
     </div>
-    <div class="small muted" style="margin-top:8px">${S.flights.length} entrées · ${S.duties.length} jours de roster</div>
+    <div class="small muted" style="margin-top:8px">${S.flights.length} entrées · ${S.expenses.length} frais · ${S.duties.length} jours de roster</div>
     <button class="btn danger block" id="wipe" style="margin-top:12px">Tout effacer</button></div>
 
   <div class="card small muted"><b>Version ${APP_VERSION}</b> · ${S.flights.length} entrées en mémoire<br>Carnet de vol · nuit calculée selon EASA (soleil &gt; 6° sous l'horizon, le long de la route orthodromique). Données aéroports : mwgg/Airports (MIT). Bibliothèques : pdf.js (Apache 2.0), SheetJS (Apache 2.0).</div>`;
@@ -753,7 +878,7 @@ function viewMore(v) {
   $('#sSave').onclick = async () => {
     Object.assign(S.settings, {
       selfName: $('#sName').value.trim(), selfId: $('#sId').value.trim(), base: $('#sBase').value.trim().toUpperCase(),
-      easaLines: Math.max(5, Math.min(40, +$('#sLines').value || 14)), aptCode: $('#sApt').value, theme: $('#sTheme').value,
+      easaLines: Math.max(5, Math.min(40, +$('#sLines').value || 14)), aptCode: $('#sApt').value, theme: $('#sTheme').value, fyStart: +$('#sFy').value || 1, currency: $('#sCur').value,
     });
     await saveSettings(); applyTheme(); toast('Réglages enregistrés');
   };
@@ -925,7 +1050,7 @@ async function importRosterFiles(files) {
   const missed = results.flatMap((x) => x.missedPast);
   const single = results.length === 1 ? results[0] : null;
   const rows = single
-    ? single.r.duties.filter((d) => d.start || d.code).map((d) => `<tr><td>${fmtDateShort(d.date)}</td><td style="text-align:left">${h(d.code === 'FLT' ? d.sectors.join(' · ') : d.code)}</td><td>${d.start ? isoClock(new Date(d.start)) : ''}</td><td>${d.end ? isoClock(new Date(d.end)) : ''}</td></tr>`).join('')
+    ? single.r.duties.filter((d) => d.code === 'FLT' || isSimCode(d.code)).map((d) => `<tr><td>${fmtDateShort(d.date)}</td><td style="text-align:left">${h(d.code === 'FLT' ? d.sectors.join(' · ') : 'Simulateur ' + d.code)}</td><td>${d.start ? isoClock(new Date(d.start)) : ''}</td><td>${d.end ? isoClock(new Date(d.end)) : ''}</td></tr>`).join('')
     : results.map((x) => `<tr><td style="text-align:left">${fmtDateShort(x.r.period.from)} → ${fmtDateShort(x.r.period.to)}</td><td>${x.r.flights.length}</td><td>${x.enrich.length}</td><td>${x.fresh.length}</td><td>${x.missedPast.length}</td></tr>`).join('');
   const owner = results[0].r.owner;
   openDlg(single ? `Roster ${fmtDate(single.r.period.from)} → ${fmtDate(single.r.period.to)}` : `${results.length} rosters`, `<div class="dlg-b">
@@ -982,7 +1107,7 @@ function download(blob, name) {
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
 async function backupJson() {
-  const data = { app: 'carnet-de-vol', version: 1, exported: new Date().toISOString(), settings: S.settings, prior: S.prior, flights: S.flights, duties: S.duties };
+  const data = { app: 'carnet-de-vol', version: 1, exported: new Date().toISOString(), settings: S.settings, prior: S.prior, flights: S.flights, duties: S.duties, expenses: S.expenses };
   download(new Blob([JSON.stringify(data)], { type: 'application/json' }), `carnet-sauvegarde-${isoDate(new Date())}.json`);
   await db.setMeta('lastBackup', Date.now());
 }
@@ -1003,6 +1128,7 @@ async function restoreData(data) {
     await db.putMany('flights', data.flights);
     await db.putMany('duties', data.duties || []);
     S.flights = data.flights; S.duties = data.duties || [];
+    if (Array.isArray(data.expenses)) { await db.clear('expenses'); await db.putMany('expenses', data.expenses); S.expenses = data.expenses; }
     S.settings = { ...S.settings, ...(data.settings || {}) }; await saveSettings();
     S.prior = data.prior || null; await db.setMeta('prior', S.prior);
     sortFlights(); applyTheme();

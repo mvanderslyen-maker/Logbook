@@ -1,6 +1,6 @@
 // Minimal IndexedDB storage. Everything stays on the phone.
 const DB_NAME = 'carnet-de-vol';
-const VERSION = 1;
+const VERSION = 2;
 let dbp = null;
 
 function open() {
@@ -12,6 +12,7 @@ function open() {
       if (!db.objectStoreNames.contains('flights')) db.createObjectStore('flights', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('duties')) db.createObjectStore('duties', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
+      if (!db.objectStoreNames.contains('expenses')) db.createObjectStore('expenses', { keyPath: 'id' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
