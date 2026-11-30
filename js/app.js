@@ -11,7 +11,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '8';
+export const APP_VERSION = '9';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -716,7 +716,7 @@ function viewMore(v) {
     <p class="small muted" style="margin-top:0">Ancien carnet : fichier CSV ou Excel (.xlsx) exporté depuis Numbers (Fichier › Exporter vers › Excel ou CSV).<br>Roster : PDF « Personal Crew Schedule Report ».</p>
     <div class="grid2">
       <label class="btn primary">📒 Ancien carnet<input type="file" id="impLegacy" hidden></label>
-      <label class="btn primary">🗓 Roster PDF<input type="file" id="impRoster" hidden></label>
+      <label class="btn primary">🗓 Roster PDF<input type="file" id="impRoster" multiple hidden></label>
     </div></div>
 
   <div class="card"><h2>Mon profil</h2>
@@ -749,7 +749,7 @@ function viewMore(v) {
   <div class="card small muted"><b>Version ${APP_VERSION}</b> · ${S.flights.length} entrées en mémoire<br>Carnet de vol · nuit calculée selon EASA (soleil &gt; 6° sous l'horizon, le long de la route orthodromique). Données aéroports : mwgg/Airports (MIT). Bibliothèques : pdf.js (Apache 2.0), SheetJS (Apache 2.0).</div>`;
 
   $('#impLegacy').onchange = (e) => importLegacyFile(e.target.files[0]);
-  $('#impRoster').onchange = (e) => importRosterFile(e.target.files[0]);
+  $('#impRoster').onchange = (e) => importRosterFiles(e.target.files);
   $('#sSave').onclick = async () => {
     Object.assign(S.settings, {
       selfName: $('#sName').value.trim(), selfId: $('#sId').value.trim(), base: $('#sBase').value.trim().toUpperCase(),
@@ -861,96 +861,115 @@ async function loadPdfjs() {
   return pdfjsP;
 }
 
-async function importRosterFile(file) {
-  if (!file) return;
+/** Compare one parsed roster with the logbook. */
+function analyzeRoster(r) {
+  r.flights.forEach(finalize);
+  const from = Date.UTC(+r.period.from.slice(0, 4), +r.period.from.slice(5, 7) - 1, +r.period.from.slice(8, 10));
+  const to = Date.UTC(+r.period.to.slice(0, 4), +r.period.to.slice(5, 7) - 1, +r.period.to.slice(8, 10)) + DAY;
+  const inPeriod = S.flights.filter((f) => f.off >= from && f.off < to);
+  const replaceable = inPeriod.filter((f) => f.source === 'roster' && f.planned && !f.reg);
+  const keep = inPeriod.filter((f) => !replaceable.includes(f));
+  const num = (n) => String(n || '').replace(/^[A-Z]{2,3}/, '').replace(/^0+/, '');
+  const byNo = new Map(), byRoute = new Map();
+  for (const f of keep) {
+    if (f.kind !== 'flight') continue;
+    if (f.flightNo) byNo.set(f.date + '|' + num(f.flightNo), f);
+    byRoute.set(f.date + '|' + f.dep + '|' + f.arr, f);
+  }
+  const enrich = [], fresh = [], missedPast = [];
+  let upToDate = 0;
+  for (const f of r.flights) {
+    const ex = byNo.get(f.date + '|' + num(f.flightNo)) || byRoute.get(f.date + '|' + f.dep + '|' + f.arr);
+    if (ex) {
+      const knownCrew = new Set((ex.crew || []).map((c) => nameKey(c.name)));
+      const add = (f.crew || []).filter((c) => !knownCrew.has(nameKey(c.name)));
+      const needPic = !ex.picName && f.picName && f.picName !== 'SELF';
+      if (add.length || needPic || (f.cabin && !ex.cabin)) {
+        const g = structuredClone(ex);
+        g.crew = [...(g.crew || []), ...add];
+        if (needPic) g.picName = f.picName;
+        if (f.cabin && !g.cabin) g.cabin = f.cabin;
+        if (!g.flightNo) g.flightNo = f.flightNo;
+        enrich.push(g);
+      } else upToDate++;
+    } else if (f.on > now()) fresh.push(f);
+    else missedPast.push(f);
+  }
+  return { r, replaceable, enrich, fresh, missedPast, upToDate };
+}
+
+async function importRosterFiles(files) {
+  files = [...(files || [])];
+  if (!files.length) return;
+  const results = [], errors = [];
   try {
-    if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') {
-      alert("Le roster Excel n'est pas encore pris en charge : envoyez-moi un exemple pour que j'ajoute ce format. Utilisez le PDF en attendant.");
-      return;
-    }
-    toast('Lecture du roster…');
     const pdfjs = await loadPdfjs();
-    const pages = await pdfToItems(pdfjs, new Uint8Array(await file.arrayBuffer()));
-    const r = parseRoster(pages);
-    r.flights.forEach(finalize);
-    // existing flights in that period
-    const from = Date.UTC(+r.period.from.slice(0, 4), +r.period.from.slice(5, 7) - 1, +r.period.from.slice(8, 10));
-    const to = Date.UTC(+r.period.to.slice(0, 4), +r.period.to.slice(5, 7) - 1, +r.period.to.slice(8, 10)) + DAY;
-    const inPeriod = S.flights.filter((f) => f.off >= from && f.off < to);
-    const replaceable = inPeriod.filter((f) => f.source === 'roster' && f.planned && !f.reg);
-    const keep = inPeriod.filter((f) => !replaceable.includes(f));
-    const num = (n) => String(n || '').replace(/^[A-Z]{2,3}/, '').replace(/^0+/, '');
-    const byNo = new Map(), byRoute = new Map();
-    for (const f of keep) {
-      if (f.kind !== 'flight') continue;
-      if (f.flightNo) byNo.set(f.date + '|' + num(f.flightNo), f);
-      byRoute.set(f.date + '|' + f.dep + '|' + f.arr, f);
-    }
-    const enrich = [], fresh = [], missedPast = [];
-    for (const f of r.flights) {
-      const ex = byNo.get(f.date + '|' + num(f.flightNo)) || byRoute.get(f.date + '|' + f.dep + '|' + f.arr);
-      if (ex) {
-        const knownCrew = new Set((ex.crew || []).map((c) => nameKey(c.name)));
-        const add = (f.crew || []).filter((c) => !knownCrew.has(nameKey(c.name)));
-        const needPic = !ex.picName && f.picName && f.picName !== 'SELF';
-        if (add.length || needPic || (f.cabin && !ex.cabin)) {
-          const g = structuredClone(ex);
-          g.crew = [...(g.crew || []), ...add];
-          if (needPic) g.picName = f.picName;
-          if (f.cabin && !g.cabin) g.cabin = f.cabin;
-          if (!g.flightNo) g.flightNo = f.flightNo;
-          enrich.push(g);
-        }
-      } else if (f.on > now()) fresh.push(f);
-      else missedPast.push(f);
-    }
-    const t = ST.totals(r.flights);
-    const duties = r.duties.filter((d) => d.start || d.code);
-    openDlg(`Roster ${fmtDate(r.period.from)} → ${fmtDate(r.period.to)}`, `<div class="dlg-b">
-      ${r.owner ? `<p class="small">${h(titleCase(r.owner.name))} · ${h(r.owner.rank)} · base ${h(r.owner.base)} · ${h(r.owner.type)}</p>` : ''}
-      <p><b>${r.flights.length}</b> vols (${fmtHM(t.block)} block prévu, dont ${fmtHM(t.night)} de nuit) · <b>${duties.filter((d) => !d.off).length}</b> jours de service.
-      ${enrich.length ? `<br><span class="small"><b>${enrich.length}</b> vol(s) déjà dans le carnet complétés avec les noms des pilotes.</span>` : ''}
-      ${r.flights.length - fresh.length - missedPast.length - enrich.length > 0 ? `<br><span class="small muted">${r.flights.length - fresh.length - missedPast.length - enrich.length} vol(s) déjà à jour.</span>` : ''}
-      ${fresh.length ? `<br><span class="small">${fresh.length} vol(s) à venir ajoutés.</span>` : ''}
-      ${replaceable.length ? `<br><span class="small muted">${replaceable.length} vol(s) prévus d'un import précédent remplacés.</span>` : ''}</p>
-      <table class="t"><tr><th>Date</th><th>Activité</th><th>Début</th><th>Fin</th></tr>
-      ${duties.map((d) => `<tr><td>${fmtDateShort(d.date)}</td><td style="text-align:left">${h(d.code === 'FLT' ? d.sectors.join(' · ') : d.code)}</td><td>${d.start ? isoClock(new Date(d.start)) : ''}</td><td>${d.end ? isoClock(new Date(d.end)) : ''}</td></tr>`).join('')}
-      </table>
-      ${missedPast.length ? `<div class="warnbox small" style="margin-top:10px"><b>${missedPast.length} vol(s) passé(s) du roster absents du carnet</b> (vols annulés ou modifiés ?) :<br>${missedPast.map((f) => `${fmtDateShort(f.date)} ${h(f.flightNo)} ${h(f.dep)}-${h(f.arr)}`).join(', ')}
-        <label class="check" style="margin-top:8px"><input type="checkbox" id="addPast"> Les ajouter quand même (à compléter)</label></div>` : ''}
-      <p class="small muted">Heures UTC prévues. Après chaque vol, complétez l'immatriculation, les heures réelles et décollage/atterrissage (Accueil › Vols à compléter).</p></div>`,
-    `<button class="btn primary" id="doRos">Importer</button>`);
-    $('#doRos').onclick = async () => {
-      await db.delMany('flights', replaceable.map((f) => f.id));
-      const repIds = new Set(replaceable.map((f) => f.id));
-      S.flights = S.flights.filter((f) => !repIds.has(f.id));
-      const addPast = $('#addPast') && $('#addPast').checked ? missedPast : [];
-      const added = [...fresh, ...addPast];
-      await db.putMany('flights', [...added, ...enrich]);
-      S.flights.push(...added);
-      for (const g of enrich) S.flights[S.flights.findIndex((x) => x.id === g.id)] = g;
-      sortFlights();
-      await db.putMany('duties', r.duties);
-      const ids = new Set(r.duties.map((d) => d.id));
-      S.duties = S.duties.filter((d) => !ids.has(d.id)).concat(r.duties);
-      if (r.owner) {
-        let changed = false;
-        if (!S.settings.base) { S.settings.base = r.owner.base; changed = true; }
-        if (!S.settings.selfName) { S.settings.selfName = titleCase(r.owner.name); changed = true; }
-        const ids2 = S.settings.selfId ? S.settings.selfId.split(/[ ,;]+/) : [];
-        if (!ids2.includes(r.owner.id)) { ids2.push(r.owner.id); S.settings.selfId = ids2.join(' '); changed = true; }
-        if (changed) await saveSettings();
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      toast(`Lecture du roster ${i + 1}/${files.length}…`, 8000);
+      try {
+        if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') throw new Error("format non pris en charge (PDF uniquement pour l'instant)");
+        const pages = await pdfToItems(pdfjs, new Uint8Array(await file.arrayBuffer()));
+        results.push(analyzeRoster(parseRoster(pages)));
+      } catch (e) {
+        errors.push(`${file.name} : ${e.message}`);
       }
-      closeDlg();
-      toast(`Roster importé : ${added.length} vol(s) ajouté(s), ${enrich.length} complété(s)`, 4000);
-      go('home');
-    };
-  } catch (e) {
-    console.error(e);
-    alert('Lecture du roster impossible : ' + e.message);
+    }
   } finally {
     $('#impRoster') && ($('#impRoster').value = '');
   }
+  if (!results.length) { alert('Lecture du roster impossible :\n' + errors.join('\n')); return; }
+  results.sort((a, b) => a.r.period.from.localeCompare(b.r.period.from));
+  for (let i = results.length - 1; i > 0; i--) if (results[i].r.period.from === results[i - 1].r.period.from) results.splice(i, 1);
+  const sum = (k) => results.reduce((s, x) => s + (Array.isArray(x[k]) ? x[k].length : x[k]), 0);
+  const missed = results.flatMap((x) => x.missedPast);
+  const single = results.length === 1 ? results[0] : null;
+  const rows = single
+    ? single.r.duties.filter((d) => d.start || d.code).map((d) => `<tr><td>${fmtDateShort(d.date)}</td><td style="text-align:left">${h(d.code === 'FLT' ? d.sectors.join(' · ') : d.code)}</td><td>${d.start ? isoClock(new Date(d.start)) : ''}</td><td>${d.end ? isoClock(new Date(d.end)) : ''}</td></tr>`).join('')
+    : results.map((x) => `<tr><td style="text-align:left">${fmtDateShort(x.r.period.from)} → ${fmtDateShort(x.r.period.to)}</td><td>${x.r.flights.length}</td><td>${x.enrich.length}</td><td>${x.fresh.length}</td><td>${x.missedPast.length}</td></tr>`).join('');
+  const owner = results[0].r.owner;
+  openDlg(single ? `Roster ${fmtDate(single.r.period.from)} → ${fmtDate(single.r.period.to)}` : `${results.length} rosters`, `<div class="dlg-b">
+    ${owner ? `<p class="small">${h(titleCase(owner.name))} · ${h(owner.rank)} · base ${h(owner.base)} · ${h(owner.type)}</p>` : ''}
+    <p><b>${results.reduce((s, x) => s + x.r.flights.length, 0)}</b> vols lus.
+    ${sum('enrich') ? `<br><b>${sum('enrich')}</b> vol(s) déjà dans le carnet complétés avec les noms des pilotes.` : ''}
+    ${sum('upToDate') ? `<br><span class="muted">${sum('upToDate')} vol(s) déjà à jour.</span>` : ''}
+    ${sum('fresh') ? `<br>${sum('fresh')} vol(s) à venir ajoutés.` : ''}
+    ${sum('replaceable') ? `<br><span class="muted">${sum('replaceable')} vol(s) prévus d'un import précédent remplacés.</span>` : ''}</p>
+    ${errors.length ? `<div class="warnbox small" style="margin-bottom:8px">Non lus :<br>${errors.map(h).join('<br>')}</div>` : ''}
+    <div class="scrollx"><table class="t">${single ? '<tr><th>Date</th><th>Activité</th><th>Début</th><th>Fin</th></tr>' : '<tr><th>Période</th><th>Vols</th><th>Complétés</th><th>Ajoutés</th><th>Absents</th></tr>'}${rows}</table></div>
+    ${missed.length ? `<div class="warnbox small" style="margin-top:10px"><b>${missed.length} vol(s) passé(s) du roster absents du carnet</b> (annulés ou modifiés ?) :<br>${missed.slice(0, 60).map((f) => `${fmtDateShort(f.date)} ${h(f.flightNo)} ${h(f.dep)}-${h(f.arr)}`).join(', ')}${missed.length > 60 ? '…' : ''}
+      <label class="check" style="margin-top:8px"><input type="checkbox" id="addPast"> Les ajouter quand même (à compléter)</label></div>` : ''}
+    <p class="small muted">Heures UTC prévues. Vos heures réelles, immatriculations et décollages/atterrissages déjà saisis ne sont pas modifiés.</p></div>`,
+  `<button class="btn primary" id="doRos">Importer</button>`);
+  $('#doRos').onclick = async () => {
+    const addPast = $('#addPast') && $('#addPast').checked;
+    let nAdded = 0, nEnriched = 0;
+    for (const x of results) {
+      const repIds = new Set(x.replaceable.map((f) => f.id));
+      await db.delMany('flights', [...repIds]);
+      S.flights = S.flights.filter((f) => !repIds.has(f.id));
+      const added = [...x.fresh, ...(addPast ? x.missedPast : [])];
+      await db.putMany('flights', [...added, ...x.enrich]);
+      S.flights.push(...added);
+      for (const g of x.enrich) S.flights[S.flights.findIndex((f) => f.id === g.id)] = g;
+      await db.putMany('duties', x.r.duties);
+      const ids = new Set(x.r.duties.map((d) => d.id));
+      S.duties = S.duties.filter((d) => !ids.has(d.id)).concat(x.r.duties);
+      nAdded += added.length; nEnriched += x.enrich.length;
+    }
+    sortFlights();
+    if (owner) {
+      let changed = false;
+      if (!S.settings.base) { S.settings.base = owner.base; changed = true; }
+      if (!S.settings.selfName) { S.settings.selfName = titleCase(owner.name); changed = true; }
+      const ids2 = S.settings.selfId ? S.settings.selfId.split(/[ ,;]+/) : [];
+      if (!ids2.includes(owner.id)) { ids2.push(owner.id); S.settings.selfId = ids2.join(' '); changed = true; }
+      if (changed) await saveSettings();
+    }
+    closeDlg();
+    toast(`${results.length} roster(s) importé(s) : ${nAdded} vol(s) ajouté(s), ${nEnriched} complété(s)`, 4500);
+    go('home');
+  };
 }
 
 // ---- backup / export
