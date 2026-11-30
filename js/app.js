@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '11';
+export const APP_VERSION = '12';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -242,6 +242,11 @@ function viewHome(v) {
 
 const MON = ['janv', 'févr', 'mars', 'avr', 'mai', 'juin', 'juil', 'août', 'sept', 'oct', 'nov', 'déc'];
 const monAbbr = (d) => MON[+d.slice(5, 7) - 1] + ' ' + d.slice(2, 4);
+/** Names of the other pilots on the flight (PIC excluded when already in column 8). */
+function otherPilots(f) {
+  return (f.crew || []).filter((c) => !(f.picName && f.picName !== 'SELF' && nameKey(c.name) === nameKey(f.picName)))
+    .map((c) => titleCase(c.name) + (c.role ? ` (${c.role})` : '')).join(', ');
+}
 function flightLi(f) {
   if (f.kind === 'sim') {
     return `<li><div class="fl" data-id="${f.id}"><div class="d"><b>${f.date.slice(8)}</b>${monAbbr(f.date)}</div>
@@ -256,7 +261,7 @@ function flightLi(f) {
   return `<li><div class="fl" data-id="${f.id}">
     <div class="d"><b>${f.date.slice(8)}</b>${monAbbr(f.date)}</div>
     <div><div class="r">${h(f.dep)} → ${h(f.arr)} <span class="muted small">${h(f.flightNo || '')}</span></div>
-      <div class="s">${isoClock(new Date(f.off))}–${isoClock(new Date(f.on))} · ${h(f.reg || '—')} · ${h(typeName(f))} · ${f.role === 'PIC' ? 'PIC' : f.role === 'COP' ? 'F/O' : h(f.role)}${badges.join('')}</div></div>
+      <div class="s">${isoClock(new Date(f.off))}–${isoClock(new Date(f.on))} · ${h(f.reg || '—')} · ${h(typeName(f))} · ${f.role === 'PIC' ? 'PIC' : f.role === 'COP' ? 'F/O' : h(f.role)}${badges.join('')}</div>${otherPilots(f) ? `<div class="s">👥 ${h(otherPilots(f))}</div>` : ''}</div>
     <div class="t">${fmtHM(f.block)}</div></div></li>`;
 }
 function bindFlightLis(root) {
@@ -539,7 +544,7 @@ function easaPageHtml(pages, p, cum) {
       <td>${fmtDateShort(f.date)}</td><td>${h(f.simType || 'FSTD')}</td><td>${fmtHM(f.simMin)}</td><td class="l">${h(f.remarks || '')}</td></tr>`;
     }
     const et = engineTimes(f), ft = functionTimes(f);
-    const rem = [f.flightNo, f.training ? 'TRG' : '', f.role === 'PICUS' ? 'PICUS' : '', f.remarks].filter(Boolean).join(' ');
+    const rem = [f.flightNo, f.training ? 'TRG' : '', f.role === 'PICUS' ? 'PICUS' : '', otherPilots(f), f.remarks].filter(Boolean).join(' · ');
     return `<tr><td>${fmtDateShort(f.date)}</td>
       <td>${h(aptCode(f.dep))}</td><td>${isoClock(new Date(f.off)).replace(':', '')}</td>
       <td>${h(aptCode(f.arr))}</td><td>${isoClock(new Date(f.on)).replace(':', '')}</td>
@@ -549,7 +554,7 @@ function easaPageHtml(pages, p, cum) {
       <td>${f.ldgDay || ''}</td><td>${f.ldgNight || ''}</td>
       <td>${tm(f.night)}</td><td>${tm(f.ifr ? f.block : 0)}</td>
       <td>${tm(ft.pic)}</td><td>${tm(ft.cop)}</td><td>${tm(ft.dual)}</td><td>${tm(ft.ins)}</td>
-      <td></td><td></td><td></td><td class="l">${h(rem)}</td></tr>`;
+      <td></td><td></td><td></td><td class="l rem">${h(rem)}</td></tr>`;
   }).join('');
   const blanks = Math.max(0, (+S.settings.easaLines || 14) - list.length);
   const blank = '<tr>' + '<td>&nbsp;</td>'.repeat(24) + '</tr>';

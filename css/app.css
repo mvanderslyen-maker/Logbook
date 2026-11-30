@@ -129,6 +129,7 @@ table.t tr.click { cursor: pointer; }
 .easa td.l { text-align: left; }
 .easa tfoot td { font-weight: 700; background: var(--chip); }
 .easa tr.sim td { color: var(--muted); }
+.easa td.rem { white-space: normal; min-width: 170px; max-width: 280px; }
 .easa .nm { max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
 .pager { display: flex; align-items: center; gap: 8px; justify-content: space-between; margin: 8px 0; }
 
