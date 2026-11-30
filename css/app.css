@@ -130,7 +130,9 @@ table.t tr.click { cursor: pointer; }
 .easa tfoot td { font-weight: 700; background: var(--chip); }
 .easa tr.sim td { color: var(--muted); }
 .easa td.rem { white-space: normal; min-width: 170px; max-width: 280px; }
-.easa .nm { max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+.easa .nm { white-space: normal; min-width: 130px; max-width: 200px; line-height: 1.2; }
+.easa .nm .op { font-size: 0.85em; color: var(--muted); margin-top: 1px; }
+@media print { .easa .nm .op { color: #333; } }
 .pager { display: flex; align-items: center; gap: 8px; justify-content: space-between; margin: 8px 0; }
 
 dialog { border: 0; border-radius: 16px; padding: 0; width: min(560px, calc(100vw - 20px)); max-height: calc(100vh - 30px); background: var(--card); color: var(--ink); box-shadow: 0 10px 40px rgba(0,0,0,.35); }
