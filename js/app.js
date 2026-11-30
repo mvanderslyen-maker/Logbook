@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '22';
+export const APP_VERSION = '23';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -972,6 +972,7 @@ const RATE_FIELDS = [
   ['Sector pay FO / SFO (€)', [['sector.FO.NOM', 'Nominal'], ['sector.FO.S', 'Short'], ['sector.FO.M', 'Medium'], ['sector.FO.L', 'Long'], ['sector.FO.XL', 'Extra long']]],
   ['Second Officer (€)', [['sector.SO.NOM', 'Nominal']]],
   ['Divers', [['nightStopNom', 'Night stop (nb de nominal)'], ['detachNights', 'Forfait RAK (nuits)'], ['snc', 'SNC (€)']]],
+  ['13e mois (0 % = aucun)', [['thirteenth.month', 'Mois de versement (1-12)'], ['thirteenth.pct', '% du salaire de base']]],
   ['WIDO / WFLY (€)', RANKS.slice().reverse().flatMap((r) => [[`wido.${r}.DDO`, `${r} DDO`], [`wido.${r}.IDO`, `${r} IDO`], [`wido.${r}.WFLY`, `${r} WFLY`]])],
 ];
 const getPath = (o, p) => p.split('.').reduce((x, k) => (x == null ? x : x[k]), o);
@@ -1010,7 +1011,7 @@ function editRateVersion(id) {
       <label class="f">S'applique à partir de<input id="rvFrom" type="month" value="${h(v.from)}"></label></div>
     <label class="f">Source (version du booklet)<input id="rvSrc" value="${h(v.source || '')}" placeholder="ex. SNPL Pilot Booklet France rev 27-04"></label>
     <label class="f">Note<textarea id="rvNote" rows="2">${h(v.note || '')}</textarea></label>
-    ${RATE_FIELDS.map(([title, fields]) => `<h3 style="font-size:14px;margin:12px 0 6px">${title}</h3><div class="grid3">${fields.map(([p, l]) => `<label class="f">${l}<input data-rp="${p}" inputmode="decimal" value="${getPath(v, p) ?? ''}"></label>`).join('')}</div>`).join('')}
+    ${RATE_FIELDS.map(([title, fields]) => `<h3 style="font-size:14px;margin:12px 0 6px">${title}</h3><div class="grid3">${fields.map(([p, l]) => `<label class="f">${l}<input data-rp="${p}" inputmode="decimal" value="${getPath(v, p) ?? 0}"></label>`).join('')}</div>`).join('')}
   </div>`, `${orig && list.length > 1 ? '<button class="btn danger" id="rvDel">Supprimer</button>' : ''}<button class="btn primary" id="rvSave">Enregistrer</button>`);
   $('#rvSave').onclick = async () => {
     const nv = structuredClone(v);

@@ -55,8 +55,10 @@ const NAO2026 = {
     SO: { NOM: up3(31.15), S: 0, M: 0, L: 0, XL: 0 },
   },
   snc: 82.66,
+  // PROVISIONAL: calibrated on the November 2026 payslip (8 520,33 € = 63,74 % of 13 367,32 €), to correct with the next booklet
+  thirteenth: { month: 11, pct: 63.74 },
   wido: Object.fromEntries(Object.entries(NAO2024.wido).map(([r, o]) => [r, Object.fromEntries(Object.entries(o).map(([k, v]) => [k, up3(v)]))])),
-  note: 'Confirmé sur fiches : +3 % salaire de base Captain et secteurs, SNC 82,66 €, rappel depuis mai 2026. Non confirmé : autres grades et WIDO (+3 % supposé). 13e mois non modélisé.',
+  note: 'Confirmé sur fiches : +3 % salaire de base Captain et secteurs, SNC 82,66 €, rappel depuis mai 2026. Non confirmé : autres grades et WIDO (+3 % supposé). 13e mois PROVISOIRE (calé sur la fiche de novembre 2026), à corriger avec le prochain booklet.',
 };
 export const DEFAULT_RATE_VERSIONS = [NAO2024, NAO2026];
 
@@ -199,6 +201,10 @@ export function computePayslip({ profile, payMonth, flights, extras = {}, auto =
   const lp = profile.loyaltyOverride !== '' && profile.loyaltyOverride != null ? +profile.loyaltyOverride : loyaltyPct(rank, years);
   const basicForLoyalty = profile.newCommand90 ? b.basic / 0.9 : b.basic;
   add('Bonus de loyauté', basicForLoyalty * lp / 100, `${lp} % du salaire de base (${years} an(s) d'ancienneté)`);
+  const vB = versionFor(payMonth);
+  if (vB.thirteenth && +vB.thirteenth.month === +payMonth.slice(5, 7) && +vB.thirteenth.pct) {
+    add('13e mois (13th Month Bonus)', b.basic * vB.thirteenth.pct / 100, `${vB.thirteenth.pct} % du salaire de base — règle provisoire (${vB.id}), à corriger avec le prochain booklet`);
+  }
   add('Autres éléments bruts', +extras.otherGross || 0, 'saisie manuelle (rappels, 13e mois…)');
 
   const gross = r2(lines.reduce((s, l) => s + l.amount, 0));
