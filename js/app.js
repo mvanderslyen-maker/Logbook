@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '30';
+export const APP_VERSION = '31';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -972,15 +972,49 @@ function viewFtl(v) {
       ${ext && m.na ? `<div class="warnbox small" style="margin-top:8px"><b>Pas de FDP étendu possible</b> (Table J.2 : N/A ${sec > 2 ? 'au-delà de 2 secteurs planifiés' : 'pour un report ' + h(A.report)}) : le FDP max reste celui de la Table I.3.${sec > 2 ? " D'autres secteurs ne sont possibles qu'en cas d'imprévu survenu après le début du FDP." : ''}</div>` : ''}
       ${A.sb && A.sb !== 'none' && S0 == null ? '<div class="warnbox small" style="margin-top:8px">Indiquez l\'heure de début de la réserve (question 5 bis) pour appliquer les règles OM-A 7.1.9.</div>' : ''}
       ${A.air === 'yes' ? '<div class="warnbox small" style="margin-top:8px"><b>Dernier secteur déjà en vol :</b> si les 2 h sont dépassées à cause d\'un imprévu après le décollage, le vol peut continuer vers la destination prévue ou le dégagement.</div>' : ''}
-      <ul class="small" style="margin:10px 0 0;padding-left:18px">
-        <li>Discrétion utilisée → un EDR est créé automatiquement dans eCrew : indiquez la cause (retard, marge faible, réserve…).</li>
-        <li>Discrétion de plus de 1 h (Table I.3) ou plus de 14 h de duty → chambre d'hôtel à l'aéroport sur demande.</li>
+      <h3 style="font-size:14px;margin:12px 0 4px">Avant de décider (OM-A 7.2.1 / 7.2.2)</h3>
+      <ul class="small" style="margin:0;padding-left:18px">
+        <li>Consulter <b>tout l'équipage</b> sur son niveau de vigilance.</li>
+        <li>Facteurs à peser : WOCL (02:00-05:59), météo, complexité de l'opération ou de l'aéroport (catégorie C, ATC chargé), panne avion, vol avec training ou supervision, nombre de secteurs, rythme circadien perturbé, état individuel (temps éveillé, charge de travail).</li>
+        <li>Maximum <b>+2 h</b> au-delà du FDP max (Table I.3, ou J.2 si FDP étendu).</li>
+      </ul>
+      <h3 style="font-size:14px;margin:12px 0 4px">Après la discrétion</h3>
+      <ul class="small" style="margin:0;padding-left:18px">
+        <li><b>EDR</b> à la fin du duty où la discrétion a eu lieu, ou au début du duty suivant ; si l'EDR n'est pas disponible, <b>CDR</b> (DocuNet › Forms). Indiquez la cause (retard, marge faible, réserve…).</li>
+        <li>Discrétion de plus de 1 h : le rapport est transmis par easyJet à l'autorité. Chambre d'hôtel à l'aéroport sur demande au-delà de 1 h (Table I.3) ou de 14 h de duty.</li>
+        <li>Le repos suivant peut être réduit par discrétion, mais <b>jamais sous 10 h à l'hôtel</b> (OM-A 7.2.3) ; EDR à la fin du duty concerné.</li>
         <li>Fin de duty après 00:00 locale avant un jour off → WIDO (DDO jusqu'à 01:29, IDO à partir de 01:30).</li>
-        <li>Le repos suivant peut être réduit par discrétion, mais jamais sous 10 h (OM-A 7.1.5.4.5).</li>
-        <li>Vous pouvez aussi réduire le FDP ou augmenter le repos (commander's discretion) en cas de fatigue.</li>
       </ul></div>`;
   }
   html += (stop ? verdict : '') + calc;
+  // Minimum rest after the duty (OM-A 7.1.11.1 / 7.1.11.2 / 7.2.3)
+  {
+    const dEnd = A.dutyEnd ? hm(A.dutyEnd) : null;
+    let restHtml = '';
+    if (rep != null && dEnd != null) {
+      const start = (A.sb === 'adty' && A.sbStart) ? hm(A.sbStart) : rep;
+      const dur = ((dEnd - start) % 1440 + 1440) % 1440 || 1440;
+      const away = A.restAway === 'away';
+      const minRest = Math.max(dur, away ? 600 : 720);
+      const clk = (x) => pad2(Math.floor(((x % 1440) + 1440) % 1440 / 60)) + ':' + pad2(((x % 1440) + 1440) % 1440 % 60);
+      restHtml = `<div class="spread"><span>Durée du duty (report → fin)</span><b class="num">${fmtHM(dur)}</b></div>
+        <div class="spread"><span>Repos minimum ${away ? 'hors base (≥ duty, 10 h mini)' : 'à la base (≥ duty, 12 h mini)'}</span><b class="num">${fmtHM(minRest)}</b></div>
+        <div class="spread"><span>Prochain report au plus tôt</span><b class="num">${clk(dEnd + minRest)} local${dEnd + minRest >= 1440 ? ' (J+1)' : ''}</b></div>
+        <div class="spread"><span>Avec discrétion du commandant (hôtel)</span><span class="num">10:00 mini → ${clk(dEnd + 600)} local</span></div>
+        ${away ? '<div class="small muted" style="margin-top:4px">Hors base : le repos inclut 8 h de sommeil ; trajet hôtel > 30 min → repos augmenté de 2 fois l\'excédent.</div>' : ''}`;
+    }
+    html += `<div class="card"><h2>Repos après le duty</h2>
+      <div class="grid2"><label class="f">Fin de duty (heure locale)<input type="time" id="fqEnd" value="${h(A.dutyEnd || '')}"></label>
+      <label class="f">Repos<select id="fqAway"><option value="base" ${A.restAway !== 'away' ? 'selected' : ''}>À la base</option><option value="away" ${A.restAway === 'away' ? 'selected' : ''}>Hors base</option></select></label></div>
+      ${restHtml || '<div class="small muted">Saisissez l\'heure de fin de duty (on-block + 30 min).</div>'}</div>`;
+  }
+  html += `<details class="card"><summary class="small"><b>Autres discrétions du commandant</b> (OM-A 7.2.4 à 7.2.6, Austrian AOC)</summary>
+    <div class="small" style="margin-top:8px">
+      <p><b>Réduire le FDP</b> (fatigue, imprévu) : décision pour tout l'équipage. Prévenir l'ICC dès que possible, EDR sous 24 h (sinon CDR), le Senior Crewing Officer est informé. Un membre seul qui ne peut finir suit la procédure FRMS 4.7.</p>
+      <p><b>Augmenter le repos</b> : décision pour l'équipage ayant fait le même FDP. Prévenir l'ICC avant la fin du duty (pendant les 30 min post-vol), EDR sous 24 h (sinon CDR), le Senior Crewing Officer est informé.</p>
+      <p><b>Dépasser les cumuls de duty</b> (7.1.6.1 : 60 h / 7 j, 110 h / 14 j, 190 h / 28 j ; et repos de récupération 7.1.11.3) seulement si : le dépassement n'est apparu qu'après le début du FDP, l'usage est exceptionnel, le commandant l'a accepté en connaissance de cause, et l'équipage redevient conforme avant tout nouveau FDP. CDR obligatoire (conservé 24 mois).</p>
+      <p><b>Dépasser les règles FRM Crew Roster</b> (section 7.4) : possible jusqu'aux limites du FTL Core Scheme, avec l'accord du membre d'équipage.</p>
+    </div></details>`;
   html += `<details class="card"><summary class="small"><b>Table I.3 utilisée</b> — DocuNet, Maximum Daily FDP Document</summary>
     <div class="small muted" style="margin:8px 0">Équipages basés en France, Allemagne et Italie. Début du FDP en heure locale ; colonnes = nombre de secteurs. Modifiable si la table change.</div>
     <div class="scrollx"><table class="t" id="i3"><tr><th>Début FDP</th>${I3_SECTORS.map((n) => `<th>${n}</th>`).join('')}</tr>
@@ -997,6 +1031,8 @@ function viewFtl(v) {
     render();
   });
   $('#fqRep').onchange = (e) => { A.report = e.target.value; render(); };
+  $('#fqEnd').onchange = (e) => { A.dutyEnd = e.target.value; render(); };
+  $('#fqAway').onchange = (e) => { A.restAway = e.target.value; render(); };
   if ($('#fqSbStart')) $('#fqSbStart').onchange = (e) => { A.sbStart = e.target.value; render(); };
   if ($('#fqSbShort')) $('#fqSbShort').onchange = (e) => { A.sbShort = e.target.checked; render(); };
   $('#fqSec').onchange = (e) => { A.sectors = +e.target.value || 1; render(); };
