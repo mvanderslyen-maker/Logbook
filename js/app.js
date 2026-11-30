@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '26';
+export const APP_VERSION = '27';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -1045,7 +1045,7 @@ function editRateVersion(id) {
 }
 
 // ---------------------------------------------------------------- COMMUTING EXPENSES
-const CURRENCIES = ['EUR', 'MAD', 'GBP', 'CHF', 'USD'];
+const CURRENCIES = ['EUR', 'AED', 'MAD', 'GBP', 'CHF', 'USD'];
 /** Fiscal year containing ISO date d (fyStart = first month, 1-12). Returns the start year. */
 function fyOf(d) {
   const y = +d.slice(0, 4), m = +d.slice(5, 7);
@@ -1066,13 +1066,63 @@ const fmtMoney = (n, cur) => {
   try { return new Intl.NumberFormat('fr-FR', { style: 'currency', currency: cur || 'EUR' }).format(n || 0); } catch (e) { return (n || 0).toFixed(2) + ' ' + cur; }
 };
 
+// Exchange rates: daily reference rate of the operation date (open data, fawazahmed0/currency-api).
+// Stored on each expense (rate + source) so the total stays fixed and works offline.
+const FX_URLS = (date) => [
+  `https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@${date}/v1/currencies/eur.json`,
+  `https://${date}.currency-api.pages.dev/v1/currencies/eur.json`,
+];
+/** Euros for one unit of `cur` on `date` (YYYY-MM-DD). Throws when unavailable (offline…). */
+async function eurPerUnit(cur, date) {
+  if (cur === 'EUR') return 1;
+  const today = isoDate(new Date());
+  const d = date > today ? 'latest' : date;
+  S.fxCache = S.fxCache || (await db.getMeta('fxCache', {})) || {};
+  const hit = S.fxCache[d] && S.fxCache[d][cur];
+  if (hit) return hit;
+  let lastErr = null;
+  for (const url of FX_URLS(d)) {
+    try {
+      const r = await fetch(url, { cache: 'force-cache' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      const per = j && j.eur && j.eur[cur.toLowerCase()];
+      if (!per) throw new Error('devise absente');
+      const rate = 1 / per;
+      if (d !== 'latest') {
+        S.fxCache[d] = { ...(S.fxCache[d] || {}), [cur]: rate };
+        db.setMeta('fxCache', S.fxCache);
+      }
+      return rate;
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error('cours indisponible');
+}
+const eurOf = (e) => (e.currency === 'EUR' || !e.currency ? +e.cost || 0 : e.rateEUR ? Math.round((+e.cost || 0) * e.rateEUR * 100) / 100 : null);
+
+async function fillMissingRates(list) {
+  let ok = 0, ko = 0;
+  for (const e of list) {
+    if (e.currency === 'EUR' || e.rateEUR) continue;
+    try {
+      e.rateEUR = await eurPerUnit(e.currency, e.date);
+      e.rateSrc = 'auto';
+      await db.put('expenses', e);
+      ok++;
+    } catch (err) { ko++; }
+  }
+  return { ok, ko };
+}
+
 function viewExpenses(v) {
   if (S.expYear == null) S.expYear = fyOf(isoDate(new Date()));
   const y = S.expYear;
   const [from, to] = fyRange(y);
   const list = S.expenses.filter((e) => e.date >= from && e.date <= to).sort((a, b) => b.date.localeCompare(a.date));
+  const missing = list.filter((e) => eurOf(e) == null);
+  const totalEur = list.reduce((s, e) => s + (eurOf(e) || 0), 0);
   const byCur = new Map();
-  for (const e of list) byCur.set(e.currency || 'EUR', (byCur.get(e.currency || 'EUR') || 0) + (+e.cost || 0));
+  for (const e of list) if (e.currency && e.currency !== 'EUR') byCur.set(e.currency, (byCur.get(e.currency) || 0) + (+e.cost || 0));
   $('#topActions').innerHTML = '<button id="expExp">Exporter</button>';
   v.innerHTML = `
     <div class="pager">
@@ -1080,22 +1130,32 @@ function viewExpenses(v) {
       <div style="text-align:center"><b>Année fiscale ${fyLabel(y)}</b><div class="small muted">${fmtDate(from)} – ${fmtDate(to)}</div></div>
       <button class="btn" id="eyNext">›</button>
     </div>
-    <div class="card"><h2>Total des frais de commuting</h2>
-      <div class="row" style="gap:18px">${byCur.size ? [...byCur].map(([c, t]) => `<div class="big">${h(fmtMoney(t, c))}</div>`).join('') : `<div class="big">${h(fmtMoney(0, S.settings.currency || 'EUR'))}</div>`}</div>
-      <div class="small muted" style="margin-top:4px">${list.length} trajet(s)</div></div>
-    <div class="card" style="padding:0 12px"><ul class="list">${list.map((e) => `
-      <li><div class="fl" data-exp="${e.id}">
+    <div class="card"><h2>Total des frais de commuting (en euros)</h2>
+      <div class="big">${h(fmtMoney(totalEur, 'EUR'))}</div>
+      <div class="small muted" style="margin-top:4px">${list.length} trajet(s)${byCur.size ? ` · dont ${[...byCur].map(([c, t]) => h(fmtMoney(t, c))).join(', ')} convertis au cours du jour de chaque opération` : ''}</div>
+      ${missing.length ? `<div class="warnbox small" style="margin-top:8px">${missing.length} montant(s) sans cours de change (pas de réseau à la saisie) : non comptés dans le total.<br><button class="btn" id="fxFill" style="margin-top:6px">Récupérer les cours manquants</button></div>` : ''}</div>
+    <div class="card" style="padding:0 12px"><ul class="list">${list.map((e) => {
+      const eur = eurOf(e);
+      return `<li><div class="fl" data-exp="${e.id}">
         <div class="d"><b>${e.date.slice(8)}</b>${monAbbr(e.date)}</div>
         <div><div class="r">${h(e.dep)} → ${h(e.arr)} <span class="muted small">${h(e.flightNo || '')}</span></div>
-          <div class="s">${e.ticket ? 'Réf. ' + h(e.ticket) : 'sans référence'}${e.note ? ' · ' + h(e.note) : ''}</div></div>
-        <div class="t">${h(fmtMoney(+e.cost, e.currency))}</div></div></li>`).join('')}</ul>
+          <div class="s">${e.ticket ? 'Réf. ' + h(e.ticket) : 'sans référence'}${e.note ? ' · ' + h(e.note) : ''}${e.currency !== 'EUR' && e.rateEUR ? ` · 1 ${h(e.currency)} = ${e.rateEUR.toFixed(4)} €` : ''}</div></div>
+        <div class="t">${e.currency === 'EUR' ? h(fmtMoney(+e.cost, 'EUR')) : `${eur != null ? h(fmtMoney(eur, 'EUR')) : '<span style="color:var(--warn)">cours ?</span>'}<div class="s">${h(fmtMoney(+e.cost, e.currency))}</div>`}</div></div></li>`;
+    }).join('')}</ul>
       ${list.length ? '' : '<div class="empty">Aucun frais sur cette année fiscale.<br>Appuyez sur + pour ajouter un trajet.</div>'}</div>
+    <div class="small muted" style="margin:0 2px 70px">Cours de change : cours de référence du jour de l'opération (données ouvertes currency-api), enregistré avec chaque frais. Il peut être corrigé à la main dans le frais.</div>
     <button class="fab" id="expAdd" aria-label="Ajouter un frais">+</button>`;
   $('#eyPrev').onclick = () => { S.expYear--; render(); };
   $('#eyNext').onclick = () => { S.expYear++; render(); };
   $('#expAdd').onclick = () => editExpense(null);
   $$('[data-exp]').forEach((el) => el.onclick = () => editExpense(el.dataset.exp));
   $('#expExp').onclick = () => exportExpenses(list, y);
+  if ($('#fxFill')) $('#fxFill').onclick = async () => {
+    toast('Récupération des cours…', 6000);
+    const r = await fillMissingRates(missing);
+    toast(r.ko ? `${r.ok} cours récupéré(s), ${r.ko} indisponible(s) (réseau ?)` : `${r.ok} cours récupéré(s)`, 4000);
+    render();
+  };
 }
 
 function editExpense(id, preset) {
@@ -1113,15 +1173,54 @@ function editExpense(id, preset) {
     <label class="f">Référence du billet<input id="eTicket" value="${h(e.ticket)}" autocapitalize="characters"></label>
     <div class="grid2"><label class="f">Coût<input id="eCost" inputmode="decimal" placeholder="0,00" value="${e.cost === '' ? '' : String(e.cost).replace('.', ',')}"></label>
       <label class="f">Devise<select id="eCur">${CURRENCIES.map((c) => `<option ${c === e.currency ? 'selected' : ''}>${c}</option>`).join('')}</select></label></div>
+    <div id="eFxBox"><label class="f"><span id="eFxLabel">Cours du jour</span><input id="eRate" inputmode="decimal" placeholder="récupéré automatiquement" value="${e.rateEUR ? String(+e.rateEUR.toFixed(6)).replace('.', ',') : ''}"></label>
+      <div class="small muted" id="eFxInfo" style="margin:-4px 2px 8px"></div></div>
     <label class="f">Note<input id="eNote" value="${h(e.note)}"></label>
     ${orig ? '' : '<button class="btn block" id="eRet" type="button">↩ Enregistrer et saisir le retour</button>'}
   </div>`, `${orig ? '<button class="btn danger" id="eDel">Supprimer</button>' : ''}<button class="btn primary" id="eSave">Enregistrer</button>`);
-  const read = () => ({
-    ...e, date: $('#eDate').value, flightNo: $('#eNo').value.trim().toUpperCase(), dep: $('#eDep').value.trim().toUpperCase(),
-    arr: $('#eArr').value.trim().toUpperCase(), ticket: $('#eTicket').value.trim(),
-    cost: Math.round((parseFloat(String($('#eCost').value).replace(',', '.')) || 0) * 100) / 100,
-    currency: $('#eCur').value, note: $('#eNote').value.trim(),
-  });
+  let rateSrc = e.rateSrc || '';
+  const num = (s) => parseFloat(String(s).replace(',', '.'));
+  const showFx = () => {
+    const cur = $('#eCur').value;
+    $('#eFxBox').hidden = cur === 'EUR';
+    $('#eFxLabel').textContent = `Cours : 1 ${cur} = … € (jour de l'opération)`;
+    const r = num($('#eRate').value), c = num($('#eCost').value);
+    $('#eFxInfo').textContent = cur === 'EUR' ? '' : r && c ? `= ${fmtMoney(Math.round(c * r * 100) / 100, 'EUR')}${rateSrc === 'manuel' ? ' (cours saisi à la main)' : ''}` : '';
+  };
+  const fetchRate = async () => {
+    const cur = $('#eCur').value, date = $('#eDate').value;
+    if (cur === 'EUR' || !date) { showFx(); return; }
+    $('#eFxInfo').textContent = 'Recherche du cours…';
+    try {
+      const r = await eurPerUnit(cur, date);
+      $('#eRate').value = String(+r.toFixed(6)).replace('.', ',');
+      rateSrc = 'auto';
+    } catch (err) {
+      $('#eRate').value = '';
+      rateSrc = '';
+      $('#eFxInfo').textContent = 'Cours indisponible (pas de réseau ?) : saisissez-le ou récupérez-le plus tard.';
+      return;
+    }
+    showFx();
+  };
+  $('#eCur').onchange = fetchRate;
+  $('#eDate').onchange = fetchRate;
+  $('#eCost').oninput = showFx;
+  $('#eRate').oninput = () => { rateSrc = 'manuel'; showFx(); };
+  showFx();
+  if (e.currency !== 'EUR' && !e.rateEUR) fetchRate();
+  const read = () => {
+    const x = {
+      ...e, date: $('#eDate').value, flightNo: $('#eNo').value.trim().toUpperCase(), dep: $('#eDep').value.trim().toUpperCase(),
+      arr: $('#eArr').value.trim().toUpperCase(), ticket: $('#eTicket').value.trim(),
+      cost: Math.round((num($('#eCost').value) || 0) * 100) / 100,
+      currency: $('#eCur').value, note: $('#eNote').value.trim(),
+    };
+    const r = num($('#eRate').value);
+    x.rateEUR = x.currency === 'EUR' ? 1 : r > 0 ? r : null;
+    x.rateSrc = x.currency === 'EUR' ? '' : x.rateEUR ? rateSrc || 'auto' : '';
+    return x;
+  };
   const save = async (x) => {
     if (!x.date || !x.dep || !x.arr) { toast('Date, départ et arrivée requis'); return false; }
     await db.put('expenses', x);
@@ -1147,16 +1246,17 @@ function editExpense(id, preset) {
 }
 
 function exportExpenses(list, y) {
-  const rows = [['Date', 'N° vol', 'Départ', 'Arrivée', 'Référence billet', 'Coût', 'Devise', 'Note'],
-    ...list.slice().sort((a, b) => a.date.localeCompare(b.date)).map((e) => [fmtDate(e.date), e.flightNo, e.dep, e.arr, e.ticket, +e.cost || 0, e.currency, e.note])];
-  const totals = new Map();
-  for (const e of list) totals.set(e.currency, (totals.get(e.currency) || 0) + (+e.cost || 0));
+  const sorted = list.slice().sort((a, b) => a.date.localeCompare(b.date));
+  const rows = [['Date', 'N° vol', 'Départ', 'Arrivée', 'Référence billet', 'Coût', 'Devise', 'Cours (1 devise = € )', 'Montant (€)', 'Source du cours', 'Note'],
+    ...sorted.map((e) => [fmtDate(e.date), e.flightNo, e.dep, e.arr, e.ticket, +e.cost || 0, e.currency, e.currency === 'EUR' ? 1 : e.rateEUR || '',
+      eurOf(e) ?? '', e.currency === 'EUR' ? '' : e.rateSrc === 'manuel' ? 'saisi' : e.rateEUR ? 'cours de référence du jour' : 'manquant', e.note])];
+  const total = sorted.reduce((s, e) => s + (eurOf(e) || 0), 0);
   rows.push([]);
-  for (const [c, t] of totals) rows.push(['TOTAL', '', '', '', '', Math.round(t * 100) / 100, c, '']);
+  rows.push(['TOTAL (€)', '', '', '', '', '', '', '', Math.round(total * 100) / 100, '', '']);
   const name = `frais-commuting-${fyLabel(y)}`;
   if (window.XLSX) {
     const ws = window.XLSX.utils.aoa_to_sheet(rows);
-    ws['!cols'] = [{ wch: 11 }, { wch: 9 }, { wch: 7 }, { wch: 7 }, { wch: 18 }, { wch: 10 }, { wch: 6 }, { wch: 24 }];
+    ws['!cols'] = [{ wch: 11 }, { wch: 9 }, { wch: 7 }, { wch: 7 }, { wch: 18 }, { wch: 10 }, { wch: 6 }, { wch: 12 }, { wch: 12 }, { wch: 24 }, { wch: 24 }];
     const wb = window.XLSX.utils.book_new();
     window.XLSX.utils.book_append_sheet(wb, ws, 'Frais ' + fyLabel(y));
     const out = window.XLSX.write(wb, { bookType: 'xlsx', type: 'array' });

@@ -1,5 +1,5 @@
 // Service worker: caches the whole app so it works offline (in flight, abroad…).
-const CACHE = 'carnet-v26';
+const CACHE = 'carnet-v27';
 const ASSETS = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
   './js/app.js', './js/db.js', './js/airports.js', './js/types.js', './js/flight.js', './js/legacy.js',
