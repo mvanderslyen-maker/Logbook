@@ -7,13 +7,13 @@ import { parseLegacy, csvToRows } from './legacy.js';
 import { parseRoster, pdfToItems, isSimCode } from './roster.js';
 import * as ST from './stats.js';
 import { RANKS, RANK_LABEL, REGIMES, BAND_LABEL, computePayslip, autoCounts, regimeFor, gcNm, band, sectorRates, setRateVersions, rateVersions, versionFor } from './pay.js';
-import { DEFAULT_I3, I3_SECTORS, maxFdp, localMinutes, hm, DISCRETION_MAX, POST_FLIGHT } from './ftl.js';
+import { DEFAULT_I3, DEFAULT_J2, I3_SECTORS, maxFdp, localMinutes, hm, DISCRETION_MAX, POST_FLIGHT } from './ftl.js';
 import {
   fmtHM, fmtHMBig, fmtDate, fmtDateShort, isoDate, isoClock, escapeHtml as h, uid, DAY,
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '28';
+export const APP_VERSION = '29';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -928,11 +928,11 @@ function viewFtl(v) {
     const endMax = rep + m.min, endDisc = endMax + DISCRETION_MAX;
     const clk = (x) => pad2(Math.floor(((x % 1440) + 1440) % 1440 / 60)) + ':' + pad2(((x % 1440) + 1440) % 1440 % 60) + (x >= 1440 ? ' (J+1)' : '');
     calc = `<div class="card"><h2>Résultat</h2>
-      <div class="spread"><span>FDP max ${ext ? '(J.2 étendu)' : '(I.3)'} · report ${A.report} · ${sec} secteur(s)</span><b class="num">${fmtHM(m.min)}</b></div>
+      <div class="spread"><span>FDP max ${ext && !m.na ? '(J.2 étendu)' : '(I.3)'} · report ${A.report} · ${sec} secteur(s)</span><b class="num">${fmtHM(m.min)}</b></div>
       <div class="spread"><span>Entrée en discrétion à (on-block)</span><b class="num">${clk(endMax)} local</b></div>
       <div class="spread"><span>Fin de la discrétion max (+2 h)</span><b class="num">${clk(endDisc)} local</b></div>
       <div class="spread"><span>Fin de duty correspondante (+30 min)</span><span class="num">${clk(endDisc + POST_FLIGHT)} local</span></div>
-      ${ext && sec > 2 ? '<div class="warnbox small" style="margin-top:8px">FDP étendu : seulement 2 secteurs peuvent être planifiés ; d\'autres secteurs ne sont possibles qu\'en cas d\'imprévu survenu après le début du FDP.</div>' : ''}
+      ${ext && m.na ? `<div class="warnbox small" style="margin-top:8px"><b>Pas de FDP étendu possible</b> (Table J.2 : N/A ${sec > 2 ? 'au-delà de 2 secteurs planifiés' : 'pour un report ' + h(A.report)}) : le FDP max reste celui de la Table I.3.${sec > 2 ? " D'autres secteurs ne sont possibles qu'en cas d'imprévu survenu après le début du FDP." : ''}</div>` : ''}
       ${A.sb === 'home' ? '<div class="warnbox small" style="margin-top:8px">Réserve domicile : limitée à 8 h (éviter plus de 18 h éveillé). La réduction éventuelle du FDP après réserve dépend de l\'OM-A 7.1.9 (non détaillée dans le booklet) : vérifiez le max FDP dans eCrew.</div>' : ''}
       ${A.sb === 'adty' ? '<div class="warnbox small" style="margin-top:8px">ADTY : si vous calculez plus de 18 h éveillé à la fin du vol, prévenez crewing. Les règles de calcul ADTY + FDP (OM-A 7.1.9.2) ne figurent pas dans le booklet : vérifiez le max FDP dans eCrew.</div>' : ''}
       ${A.air === 'yes' ? '<div class="warnbox small" style="margin-top:8px"><b>Dernier secteur déjà en vol :</b> si les 2 h sont dépassées à cause d\'un imprévu après le décollage, le vol peut continuer vers la destination prévue ou le dégagement.</div>' : ''}
@@ -948,6 +948,8 @@ function viewFtl(v) {
     <div class="small muted" style="margin:8px 0">Équipages basés en France, Allemagne et Italie. Début du FDP en heure locale ; colonnes = nombre de secteurs. Modifiable si la table change.</div>
     <div class="scrollx"><table class="t" id="i3"><tr><th>Début FDP</th>${I3_SECTORS.map((n) => `<th>${n}</th>`).join('')}</tr>
     ${ftlTable().map((r, i) => `<tr><td>${r.from}–${r.to}</td>${r.fdp.map((x, j) => `<td><input data-i3="${i}:${j}" value="${x}" style="width:62px;padding:4px"></td>`).join('')}</tr>`).join('')}</table></div>
+    <div style="margin-top:12px"><b class="small">Table J.2 — FDP étendu (France, Allemagne), 1 & 2 secteurs</b>
+    <div class="scrollx"><table class="t">${DEFAULT_J2.map((r) => `<tr><td>${r.from}–${r.to}</td><td>${r.fdp || 'N/A'}</td></tr>`).join('')}</table></div></div>
     <div class="row" style="margin-top:8px"><button class="btn" id="i3Save">Enregistrer la table</button><button class="btn" id="i3Reset">Valeurs par défaut</button></div></details>`;
   v.innerHTML = html;
   $$('[data-q]').forEach((b) => b.onclick = () => {
