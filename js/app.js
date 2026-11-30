@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '13';
+export const APP_VERSION = '14';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -1213,11 +1213,8 @@ async function importLegacyFile(file) {
       <p class="small muted">Décollages/atterrissages : non renseignés dans l'ancien carnet (cases vides). Heures de nuit : calculées automatiquement.</p></div>`,
     `<button class="btn primary" id="doImp" ${fresh.length ? '' : 'disabled'}>Importer</button>`);
     $('#doImp').onclick = async () => {
-      const addPast = $('#addPast') && $('#addPast').checked ? missedPast : [];
-      const added = [...fresh, ...addPast];
-      await db.putMany('flights', [...added, ...enrich]);
-      S.flights.push(...added);
-      for (const g of enrich) S.flights[S.flights.findIndex((x) => x.id === g.id)] = g;
+      await db.putMany('flights', fresh);
+      S.flights.push(...fresh);
       sortFlights();
       if (res.self && !S.settings.selfName) {
         S.settings.selfName = res.self.name;
@@ -1263,7 +1260,7 @@ function analyzeRoster(r) {
     if (f.flightNo) byNo.set(f.date + '|' + num(f.flightNo), f);
     byRoute.set(f.date + '|' + f.dep + '|' + f.arr, f);
   }
-  const enrich = [], fresh = [], missedPast = [];
+  const enrich = [], fresh = [], missedPast = [], missedDone = [];
   let upToDate = 0;
   for (const f of r.flights) {
     const ex = byNo.get(f.date + '|' + num(f.flightNo)) || byRoute.get(f.date + '|' + f.dep + '|' + f.arr);
@@ -1280,9 +1277,12 @@ function analyzeRoster(r) {
         enrich.push(g);
       } else upToDate++;
     } else if (f.on > now()) fresh.push(f);
-    else missedPast.push(f);
+    else if (!f.planned) missedDone.push(f); // flown: actual times printed on the roster
+    else missedPast.push(f); // planned but never logged (cancelled?)
   }
-  return { r, replaceable, enrich, fresh, missedPast, upToDate };
+  const today = isoDate(new Date(now()));
+  const kind = r.period.to < today ? 'past' : r.period.from > today ? 'future' : 'current';
+  return { r, kind, replaceable, enrich, fresh, missedPast, missedDone, upToDate };
 }
 
 async function importRosterFiles(files) {
@@ -1310,32 +1310,37 @@ async function importRosterFiles(files) {
   for (let i = results.length - 1; i > 0; i--) if (results[i].r.period.from === results[i - 1].r.period.from) results.splice(i, 1);
   const sum = (k) => results.reduce((s, x) => s + (Array.isArray(x[k]) ? x[k].length : x[k]), 0);
   const missed = results.flatMap((x) => x.missedPast);
-  const single = results.length === 1 ? results[0] : null;
-  const rows = single
-    ? single.r.duties.filter((d) => d.code === 'FLT' || isSimCode(d.code)).map((d) => `<tr><td>${fmtDateShort(d.date)}</td><td style="text-align:left">${h(d.code === 'FLT' ? d.sectors.join(' · ') : 'Simulateur ' + d.code)}</td><td>${d.start ? isoClock(new Date(d.start)) : ''}</td><td>${d.end ? isoClock(new Date(d.end)) : ''}</td></tr>`).join('')
-    : results.map((x) => `<tr><td style="text-align:left">${fmtDateShort(x.r.period.from)} → ${fmtDateShort(x.r.period.to)}</td><td>${x.r.flights.length}</td><td>${x.enrich.length}</td><td>${x.fresh.length}</td><td>${x.missedPast.length}</td></tr>`).join('');
+  const done = results.flatMap((x) => x.missedDone);
+  const KIND = { past: 'Passé (réalisé)', current: 'En cours', future: 'À venir (planning)' };
+  const table = (list, cols) => list.length ? `<div class="scrollx"><table class="t"><tr><th>Période</th>${cols.map((c) => `<th>${c[0]}</th>`).join('')}</tr>${list.map((x) => `<tr><td style="text-align:left">${fmtDateShort(x.r.period.from)} → ${fmtDateShort(x.r.period.to)}</td>${cols.map((c) => `<td>${c[1](x)}</td>`).join('')}</tr>`).join('')}</table></div>` : '';
+  const pastL = results.filter((x) => x.kind === 'past'), futL = results.filter((x) => x.kind !== 'past');
   const owner = results[0].r.owner;
-  openDlg(single ? `Roster ${fmtDate(single.r.period.from)} → ${fmtDate(single.r.period.to)}` : `${results.length} rosters`, `<div class="dlg-b">
+  const dutyRows = (x) => x.r.duties.filter((d) => d.code === 'FLT' || isSimCode(d.code)).map((d) => `<tr><td>${fmtDateShort(d.date)}</td><td style="text-align:left">${h(d.code === 'FLT' ? d.sectors.join(' · ') : 'Simulateur ' + d.code)}</td><td>${d.start ? isoClock(new Date(d.start)) : ''}</td><td>${d.end ? isoClock(new Date(d.end)) : ''}</td></tr>`).join('');
+  openDlg(results.length === 1 ? `Roster ${fmtDate(results[0].r.period.from)} → ${fmtDate(results[0].r.period.to)}` : `${results.length} rosters`, `<div class="dlg-b">
     ${owner ? `<p class="small">${h(titleCase(owner.name))} · ${h(owner.rank)} · base ${h(owner.base)} · ${h(owner.type)}</p>` : ''}
-    <p><b>${results.reduce((s, x) => s + x.r.flights.length, 0)}</b> vols lus.
-    ${sum('enrich') ? `<br><b>${sum('enrich')}</b> vol(s) déjà dans le carnet complétés avec les noms des pilotes.` : ''}
-    ${sum('upToDate') ? `<br><span class="muted">${sum('upToDate')} vol(s) déjà à jour.</span>` : ''}
-    ${sum('fresh') ? `<br>${sum('fresh')} vol(s) à venir ajoutés.` : ''}
-    ${sum('replaceable') ? `<br><span class="muted">${sum('replaceable')} vol(s) prévus d'un import précédent remplacés.</span>` : ''}</p>
     ${errors.length ? `<div class="warnbox small" style="margin-bottom:8px">Non lus :<br>${errors.map(h).join('<br>')}</div>` : ''}
-    <div class="scrollx"><table class="t">${single ? '<tr><th>Date</th><th>Activité</th><th>Début</th><th>Fin</th></tr>' : '<tr><th>Période</th><th>Vols</th><th>Complétés</th><th>Ajoutés</th><th>Absents</th></tr>'}${rows}</table></div>
-    ${missed.length ? `<div class="warnbox small" style="margin-top:10px"><b>${missed.length} vol(s) passé(s) du roster absents du carnet</b> (annulés ou modifiés ?) :<br>${missed.slice(0, 60).map((f) => `${fmtDateShort(f.date)} ${h(f.flightNo)} ${h(f.dep)}-${h(f.arr)}`).join(', ')}${missed.length > 60 ? '…' : ''}
+    ${pastL.length ? `<h3 style="margin-top:4px">📒 Rosters passés : mise à jour du carnet</h3>
+      <p class="small muted" style="margin:0 0 6px">Les vols déjà dans le carnet reçoivent les noms des pilotes ; vos heures, immatriculations et décollages/atterrissages ne sont pas modifiés. Les mises en place (*) sont comptées en positionnement pour la paye.</p>
+      ${table(pastL, [['Vols', (x) => x.r.flights.length], ['Complétés', (x) => x.enrich.length], ['À jour', (x) => x.upToDate], ['Absents', (x) => x.missedDone.length + x.missedPast.length]])}` : ''}
+    ${futL.length ? `<h3 style="margin-top:12px">🗓 Rosters en cours / à venir : planning</h3>
+      <p class="small muted" style="margin:0 0 6px">Les vols à venir sont ajoutés comme « prévus » (heures programmées) et remplacent un planning importé précédemment. Ils serviront au prochain duty et au FDP.</p>
+      ${futL.length === 1 && results.length === 1 ? `<div class="scrollx"><table class="t"><tr><th>Date</th><th>Activité</th><th>Début</th><th>Fin</th></tr>${dutyRows(futL[0])}</table></div>`
+        : table(futL, [['Statut', (x) => KIND[x.kind]], ['Vols', (x) => x.r.flights.length], ['Ajoutés', (x) => x.fresh.length], ['Complétés', (x) => x.enrich.length]])}` : ''}
+    ${done.length ? `<div class="warnbox small" style="margin-top:10px"><b>${done.length} vol(s) réalisé(s) absent(s) du carnet</b> (heures réelles lues sur le roster) :<br>${done.slice(0, 60).map((f) => `${fmtDateShort(f.date)} ${h(f.flightNo)} ${h(f.dep)}-${h(f.arr)} ${isoClock(new Date(f.off))}-${isoClock(new Date(f.on))}`).join(', ')}
+      <label class="check" style="margin-top:8px"><input type="checkbox" id="addDone" checked> Les ajouter au carnet</label></div>` : ''}
+    ${missed.length ? `<div class="warnbox small" style="margin-top:10px"><b>${missed.length} vol(s) prévu(s) passé(s) sans heures réelles</b> (annulés ou modifiés ?) :<br>${missed.slice(0, 60).map((f) => `${fmtDateShort(f.date)} ${h(f.flightNo)} ${h(f.dep)}-${h(f.arr)}`).join(', ')}
       <label class="check" style="margin-top:8px"><input type="checkbox" id="addPast"> Les ajouter quand même (à compléter)</label></div>` : ''}
-    <p class="small muted">Heures UTC prévues. Vos heures réelles, immatriculations et décollages/atterrissages déjà saisis ne sont pas modifiés.</p></div>`,
+  </div>`,
   `<button class="btn primary" id="doRos">Importer</button>`);
   $('#doRos').onclick = async () => {
     const addPast = $('#addPast') && $('#addPast').checked;
+    const addDone = $('#addDone') && $('#addDone').checked;
     let nAdded = 0, nEnriched = 0;
     for (const x of results) {
       const repIds = new Set(x.replaceable.map((f) => f.id));
       await db.delMany('flights', [...repIds]);
       S.flights = S.flights.filter((f) => !repIds.has(f.id));
-      const added = [...x.fresh, ...(addPast ? x.missedPast : [])];
+      const added = [...x.fresh, ...(addPast ? x.missedPast : []), ...(addDone ? x.missedDone : [])];
       await db.putMany('flights', [...added, ...x.enrich]);
       S.flights.push(...added);
       for (const g of x.enrich) S.flights[S.flights.findIndex((f) => f.id === g.id)] = g;
