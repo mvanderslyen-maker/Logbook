@@ -92,16 +92,26 @@ export function parseRoster(pages) {
 
   const duties = [], flights = [];
   for (const c of cols) {
-    const tk = c.tokens.sort((a, b) => a.top - b.top).map((t) => t.s);
+    // Past rosters prefix actual times with "A" (A06:39) and may flag airports with "*".
+    const act = [], star = [];
+    const tk = c.tokens.sort((a, b) => a.top - b.top).map((t) => {
+      let x = t.s;
+      let a = false;
+      if (/^A\d{2}:\d{2}$/.test(x)) { x = x.slice(1); a = true; }
+      let st = false;
+      if (/^\*[A-Z]{3}$/.test(x)) { x = x.slice(1); st = true; }
+      act.push(a); star.push(st);
+      return x;
+    });
     if (!tk.length) continue;
     const day = (hm, plus = 0) => {
       const t = parseClock(hm);
       return utc(c.y, c.m, c.d, t.h, t.m).getTime() + plus * 86400000;
     };
-    let i = 0, code = '', start = null, end = null;
+    let i = 0, code = '', start = null;
     if (!TIME.test(tk[0])) { code = tk[0]; i = 1; }
-    // leading times before any sector = report (and maybe end for ground duties)
-    const lead = [];
+    // leading times before any sector = report (and end for ground duties)
+    const lead = [], trail = [];
     while (i < tk.length && TIME.test(tk[i]) && !(i + 2 < tk.length && APT.test(tk[i + 1]) && APT.test(tk[i + 2]))) lead.push(tk[i++]);
     const legs = [];
     let pendingFlt = '';
@@ -109,7 +119,7 @@ export function parseRoster(pages) {
       const s = tk[i];
       if (FLT.test(s) && !TIME.test(s) && !APT.test(s)) { pendingFlt = s; i++; continue; }
       if (TIME.test(s) && APT.test(tk[i + 1] || '') && APT.test(tk[i + 2] || '') && TIME.test(tk[i + 3] || '')) {
-        const leg = { flightNo: pendingFlt, std: s, dep: tk[i + 1], arr: tk[i + 2], sta: tk[i + 3], type: '' };
+        const leg = { flightNo: pendingFlt, std: s, dep: tk[i + 1], arr: tk[i + 2], sta: tk[i + 3], type: '', actual: act[i] && act[i + 3], dh: star[i + 1] || star[i + 2] };
         i += 4;
         const m = (tk[i] || '').match(TYPE);
         if (m) { leg.type = m[1]; i++; }
@@ -117,29 +127,41 @@ export function parseRoster(pages) {
         pendingFlt = '';
         continue;
       }
-      if (TIME.test(s)) { lead.push(s); i++; continue; }
+      if (TIME.test(s)) (legs.length ? trail : lead).push(s);
       i++;
     }
     if (lead.length) start = lead[0];
-    if (lead.length > 1) end = lead[lead.length - 1];
 
     let startMs = start ? day(start) : null;
-    let endMs = end ? day(end) : null;
+    let endMs = !legs.length && lead.length > 1 ? day(lead[lead.length - 1]) : null;
     if (startMs != null && endMs != null && endMs < startMs) endMs += 86400000;
 
     let prev = startMs || day('00:00');
+    let positioning = 0;
     for (const l of legs) {
       let off = day(l.std);
       while (off < prev - 3600000) off += 86400000;
       let on = day(l.sta);
       while (on < off) on += 86400000;
       prev = on;
+      if (l.dh) { positioning++; continue; } // "*" = positioning as passenger: not logged
       flights.push({
         id: uid(), kind: 'flight', off, on, dep: l.dep, arr: l.arr, flightNo: l.flightNo,
         reg: '', type: canonType(l.type || (owner && owner.type) || ''), role: owner && /^(CP|CPT|CA|CMD|TRI|TRE|LTC)$/.test(owner.rank) ? 'PIC' : 'COP',
         picName: '', crew: [], tkoff: false, ldg: false, training: false, ifr: true, nightManual: null,
-        remarks: '', source: 'roster', planned: true,
+        remarks: '', source: 'roster', planned: !l.actual,
       });
+    }
+    if (legs.length && trail.length) {
+      // duty end = trailing time closest to last on-block + 30 min (others are delay figures)
+      const target = prev + 30 * 60000;
+      let best = null;
+      for (const tt of trail) {
+        let ms = day(tt);
+        while (ms < prev - 3600000) ms += 86400000;
+        if (best == null || Math.abs(ms - target) < Math.abs(best - target)) best = ms;
+      }
+      endMs = best;
     }
     if (endMs != null && legs.length && endMs < prev) endMs += 86400000;
     duties.push({
@@ -149,6 +171,7 @@ export function parseRoster(pages) {
       start: startMs, end: endMs,
       sectors: legs.map((l) => `${l.flightNo} ${l.dep}-${l.arr}`),
       off: !legs.length && OFF_CODES.has(code.toUpperCase()),
+      positioning,
     });
   }
 

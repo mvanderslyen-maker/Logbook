@@ -167,5 +167,6 @@ export function autoCounts(flights, duties, base) {
     if (!/^ADTY/i.test(d.code || '') || !d.start || !d.end) continue;
     if (d.end - d.start >= 4 * 3600000) adtyLong++; else adtyShort++;
   }
-  return { nightStops, adtyShort, adtyLong, base };
+  const positioning = duties.reduce((n, d) => n + (d.positioning || 0), 0);
+  return { nightStops, adtyShort, adtyLong, positioning, base };
 }

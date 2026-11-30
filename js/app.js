@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '12';
+export const APP_VERSION = '13';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -273,7 +273,9 @@ function matchFlight(f, q) {
   if (!q) return true;
   const hay = [f.date, fmtDate(f.date), f.dep, f.arr, f.flightNo, f.reg, typeName(f), f.picName, f.remarks, f.simType,
     ...(f.crew || []).map((c) => c.name)].join(' ').toUpperCase();
-  return normName(q).split(' ').every((w) => normName(hay).includes(w)) || hay.includes(q.toUpperCase());
+  const strip = (x) => String(x).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+  const H = strip(hay);
+  return strip(q).split(/\s+/).filter(Boolean).every((w) => H.includes(w));
 }
 
 function viewFlights(v) {
