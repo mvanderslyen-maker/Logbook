@@ -6,14 +6,14 @@ import { finalize, isPast, functionTimes, engineTimes, dedupKey } from './flight
 import { parseLegacy, csvToRows } from './legacy.js';
 import { parseRoster, pdfToItems, isSimCode } from './roster.js';
 import * as ST from './stats.js';
-import { RANKS, RANK_LABEL, REGIMES, BAND_LABEL, computePayslip, autoCounts, gcNm, band, sectorRates, setRateVersions, rateVersions, versionFor } from './pay.js';
+import { RANKS, RANK_LABEL, REGIMES, BAND_LABEL, computePayslip, autoCounts, regimeFor, gcNm, band, sectorRates, setRateVersions, rateVersions, versionFor } from './pay.js';
 import { DEFAULT_I3, maxFdp, localMinutes, hm, DISCRETION_MAX, POST_FLIGHT } from './ftl.js';
 import {
   fmtHM, fmtHMBig, fmtDate, fmtDateShort, isoDate, isoClock, escapeHtml as h, uid, DAY,
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '23';
+export const APP_VERSION = '24';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -740,7 +740,7 @@ function viewStats(v) {
 function payProfile() {
   const s = S.settings;
   return {
-    rank: s.rank || 'CPT', regime: s.regime || 'FT', seniority: s.seniority || '', newCommand90: !!s.newCommand90,
+    rank: s.rank || 'CPT', regime: s.regime || 'FT', regimeSince: s.regimeSince || '', prevRegime: s.prevRegime || '', seniority: s.seniority || '', newCommand90: !!s.newCommand90,
     basicOverride: s.basicOverride || '', loyaltyOverride: s.loyaltyOverride ?? '', netRatio: s.netRatio || 81,
     taxableRatio: s.taxableRatio || 84.4, pasRate: s.pasRate ?? 0, uniform: s.uniform ?? 180, saye: s.saye ?? 0,
     nsForfait: s.nsForfait ?? '', base: s.base || '', cpRefIncome: s.cpRefIncome || '', cpDiv: s.cpDiv || '',
@@ -756,7 +756,12 @@ function profileCardHtml() {
       <label class="f">Grade<select id="hRank">${RANKS.map((r) => `<option value="${r}" ${(s.rank || '') === r ? 'selected' : ''}>${RANK_LABEL[r]}</option>`).join('')}${set ? '' : '<option value="" selected>—</option>'}</select></label>
       <label class="f">Régime<select id="hRegime">${Object.entries(REGIMES).map(([k, r]) => `<option value="${k}" ${(s.regime || 'FT') === k ? 'selected' : ''}>${r.label}</option>`).join('')}</select></label>
     </div>
+    <div class="grid2">
+      <label class="f">Ce régime depuis (mois)<input type="month" id="hSince" value="${h(s.regimeSince || '')}"></label>
+      <label class="f">Régime précédent<select id="hPrev"><option value="">—</option>${Object.entries(REGIMES).map(([k, r]) => `<option value="${k}" ${(s.prevRegime || '') === k ? 'selected' : ''}>${r.label}</option>`).join('')}</select></label>
+    </div>
     <label class="f">Date d'ancienneté (bonus de loyauté)<input type="date" id="hSen" value="${h(s.seniority || '')}"></label>
+    <div class="small muted">Le régime précédent sert aux fiches des mois passés et au prorata du 13e mois.</div>
   </div>`;
 }
 function bindProfileCard() {
@@ -764,10 +769,12 @@ function bindProfileCard() {
     S.settings.rank = $('#hRank').value;
     S.settings.regime = $('#hRegime').value;
     S.settings.seniority = $('#hSen').value;
+    S.settings.regimeSince = $('#hSince').value;
+    S.settings.prevRegime = $('#hPrev').value;
     await saveSettings();
     toast('Grade enregistré');
   };
-  ['#hRank', '#hRegime', '#hSen'].forEach((k) => { const el = $(k); if (el) el.onchange = save; });
+  ['#hRank', '#hRegime', '#hSen', '#hSince', '#hPrev'].forEach((k) => { const el = $(k); if (el) el.onchange = save; });
 }
 
 function ftlTable() { return S.ftlTable || DEFAULT_I3; }
@@ -844,7 +851,7 @@ function viewPayslip(v) {
     <div class="card">
       <div class="spread"><div><h2 style="margin:0">Brut estimé</h2><div class="big">${money(r.gross)}</div></div>
       <div style="text-align:right"><div class="small muted">Net payé estimé</div><div style="font-size:20px;font-weight:700" class="num">${money(r.paid)}</div></div></div>
-      <div class="small muted" style="margin-top:4px">${h(RANK_LABEL[prof.rank])} · ${h(REGIMES[prof.regime]?.label || '')} · bonus de loyauté ${r.loyalty} %</div>
+      <div class="small muted" style="margin-top:4px">${h(RANK_LABEL[prof.rank])} · ${h(REGIMES[regimeFor(prof, pm)]?.label || '')} · bonus de loyauté ${r.loyalty} %</div>
       <div class="small" style="margin-top:6px">📘 Barème salaire : <b>${h(r.versionBasic.id)}</b>${r.versionVar.id !== r.versionBasic.id ? ` · variables : <b>${h(r.versionVar.id)}</b>` : ''}<div class="muted">${h(r.versionVar.source || '')}</div></div>
     </div>
     <div class="card scrollx"><h2>Éléments de paie</h2><table class="t">
@@ -972,7 +979,7 @@ const RATE_FIELDS = [
   ['Sector pay FO / SFO (€)', [['sector.FO.NOM', 'Nominal'], ['sector.FO.S', 'Short'], ['sector.FO.M', 'Medium'], ['sector.FO.L', 'Long'], ['sector.FO.XL', 'Extra long']]],
   ['Second Officer (€)', [['sector.SO.NOM', 'Nominal']]],
   ['Divers', [['nightStopNom', 'Night stop (nb de nominal)'], ['detachNights', 'Forfait RAK (nuits)'], ['snc', 'SNC (€)']]],
-  ['13e mois (0 % = aucun)', [['thirteenth.month', 'Mois de versement (1-12)'], ['thirteenth.pct', '% du salaire de base']]],
+  ['13e mois (0 % = aucun)', [['thirteenth.month', 'Mois de versement (1-12)'], ['thirteenth.pct', '% d\'un salaire de base'], ['thirteenth.prorata', 'Prorata temps de travail (1 = oui, 0 = non)']]],
   ['WIDO / WFLY (€)', RANKS.slice().reverse().flatMap((r) => [[`wido.${r}.DDO`, `${r} DDO`], [`wido.${r}.IDO`, `${r} IDO`], [`wido.${r}.WFLY`, `${r} WFLY`]])],
 ];
 const getPath = (o, p) => p.split('.').reduce((x, k) => (x == null ? x : x[k]), o);

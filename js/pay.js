@@ -56,9 +56,11 @@ const NAO2026 = {
   },
   snc: 82.66,
   // PROVISIONAL: calibrated on the November 2026 payslip (8 520,33 € = 63,74 % of 13 367,32 €), to correct with the next booklet
-  thirteenth: { month: 11, pct: 63.74 },
+  // 13th month: one full-time monthly basic salary, pro rata of working time over the 12 months
+  // preceding the payment month (provisional reading of NAO 2026, to correct with the next booklet)
+  thirteenth: { month: 11, pct: 100, prorata: 1 },
   wido: Object.fromEntries(Object.entries(NAO2024.wido).map(([r, o]) => [r, Object.fromEntries(Object.entries(o).map(([k, v]) => [k, up3(v)]))])),
-  note: 'Confirmé sur fiches : +3 % salaire de base Captain et secteurs, SNC 82,66 €, rappel depuis mai 2026. Non confirmé : autres grades et WIDO (+3 % supposé). 13e mois PROVISOIRE (calé sur la fiche de novembre 2026), à corriger avec le prochain booklet.',
+  note: 'Confirmé sur fiches : +3 % salaire de base Captain et secteurs, SNC 82,66 €, rappel depuis mai 2026. Non confirmé : autres grades et WIDO (+3 % supposé). 13e mois PROVISOIRE : 1 salaire de base temps plein au prorata du temps de travail sur les 12 mois précédents, à corriger avec le prochain booklet.',
 };
 export const DEFAULT_RATE_VERSIONS = [NAO2024, NAO2026];
 
@@ -105,13 +107,19 @@ export function loyaltyPct(rank, years) {
   return 0;
 }
 
+/** Regime in force during month ym: current regime since `regimeSince`, `prevRegime` before. */
+export function regimeFor(p, ym) {
+  if (p.regimeSince && p.prevRegime && ym < p.regimeSince) return p.prevRegime;
+  return p.regime || 'FT';
+}
+
 const r2 = (x) => Math.round((x + (x >= 0 ? 1e-9 : -1e-9)) * 100) / 100;
 const r4 = (x) => Math.round((x + 1e-7) * 10000) / 10000;
 
 export function profileBasic(p, ym) {
   const rank = p.rank || 'CPT';
   const v = versionFor(ym);
-  const reg = REGIMES[p.regime] || REGIMES.FT;
+  const reg = REGIMES[regimeFor(p, ym)] || REGIMES.FT;
   const full = v.basicFT[CPT_LIKE.has(rank) ? 'CPT' : rank] || v.basicFT.CPT;
   const [h1, h2] = reg.hours || [r2(75 * reg.pct), r2(15 * reg.pct)];
   let basic = r2(full * reg.pct);
@@ -183,7 +191,7 @@ export function computePayslip({ profile, payMonth, flights, extras = {}, auto =
   // Congés payés (variables of the previous month)
   const cp = n('cpDays');
   if (cp) {
-    const reg = REGIMES[profile.regime] || REGIMES.FT;
+    const reg = REGIMES[regimeFor(profile, activity)] || REGIMES.FT;
     const div = +profile.cpDiv || reg.cpDiv || Math.round(25 * reg.pct * 10) / 10;
     const bA = profileBasic(profile, activity).basic;
     const dayVal = bA / div;
@@ -203,7 +211,18 @@ export function computePayslip({ profile, payMonth, flights, extras = {}, auto =
   add('Bonus de loyauté', basicForLoyalty * lp / 100, `${lp} % du salaire de base (${years} an(s) d'ancienneté)`);
   const vB = versionFor(payMonth);
   if (vB.thirteenth && +vB.thirteenth.month === +payMonth.slice(5, 7) && +vB.thirteenth.pct) {
-    add('13e mois (13th Month Bonus)', b.basic * vB.thirteenth.pct / 100, `${vB.thirteenth.pct} % du salaire de base — règle provisoire (${vB.id}), à corriger avec le prochain booklet`);
+    const full = vB.basicFT[CPT_LIKE.has(rank) ? 'CPT' : rank] || vB.basicFT.CPT;
+    if (+vB.thirteenth.prorata) {
+      let sum = 0, m = payMonth;
+      const det = [];
+      for (let i = 0; i < 12; i++) { m = prevMonth(m); const rg = regimeFor(profile, m); sum += (REGIMES[rg] || REGIMES.FT).pct; det.push(rg); }
+      const ratio = sum / 12;
+      const counts = det.reduce((o, r) => ((o[r] = (o[r] || 0) + 1), o), {});
+      add('13e mois (13th Month Bonus)', full * ratio * vB.thirteenth.pct / 100,
+        `${full.toFixed(2)} × prorata ${(ratio * 100).toFixed(1)} % (12 mois : ${Object.entries(counts).map(([r, n]) => `${n} × ${REGIMES[r]?.label || r}`).join(', ')}) — règle provisoire ${vB.id}`);
+    } else {
+      add('13e mois (13th Month Bonus)', b.basic * vB.thirteenth.pct / 100, `${vB.thirteenth.pct} % du salaire de base — règle provisoire (${vB.id})`);
+    }
   }
   add('Autres éléments bruts', +extras.otherGross || 0, 'saisie manuelle (rappels, 13e mois…)');
 
