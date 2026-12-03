@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '34';
+export const APP_VERSION = '35';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -366,12 +366,62 @@ function openDlg(title, body, foot) {
 }
 function closeDlg() { const d = $('#dlg'); if (d.open) d.close(); }
 
+/** Registrations flown recently, most recent first (no duplicates). */
+function recentRegs(limit = 40) {
+  const seen = new Map();
+  for (let i = S.flights.length - 1; i >= 0 && seen.size < limit; i--) {
+    const f = S.flights[i];
+    if (f.kind === 'flight' && f.reg && !seen.has(f.reg)) seen.set(f.reg, f);
+  }
+  return [...seen.values()];
+}
 function regDatalist() {
-  const flown = new Set(S.flights.map((f) => f.reg).filter(Boolean));
   const opts = new Map();
-  for (const f of fleetList()) opts.set(f.reg, typeInfo(f.type).name);
-  for (const r of flown) if (!opts.has(r)) opts.set(r, '');
+  for (const f of recentRegs()) opts.set(f.reg, `${typeInfo(f.type).name} · volé le ${fmtDateShort(f.date)}`);
+  for (const f of fleetList()) if (!opts.has(f.reg)) opts.set(f.reg, typeInfo(f.type).name);
+  for (const r of new Set(S.flights.map((f) => f.reg).filter(Boolean))) if (!opts.has(r)) opts.set(r, '');
   return `<datalist id="regs">${[...opts].map(([r, t]) => `<option value="${h(r)}">${h(t)}</option>`).join('')}</datalist>`;
+}
+
+/** Previous leg of the same duty (arrives where this one leaves, same day, within 12 h). */
+function prevLeg(f) {
+  let best = null;
+  for (const x of S.flights) {
+    if (x.kind !== 'flight' || x.id === f.id || !x.on || !f.off) continue;
+    if (x.on <= f.off && f.off - x.on < 12 * 3600000 && x.arr === f.dep && (!best || x.on > best.on)) best = x;
+  }
+  return best;
+}
+/** Following legs of the same duty chain (each departs where the previous arrived, within 12 h). */
+function nextLegs(f) {
+  const out = [];
+  let cur = f;
+  for (;;) {
+    let nx = null;
+    for (const x of S.flights) {
+      if (x.kind !== 'flight' || x.id === cur.id || out.includes(x) || x === f || !x.off) continue;
+      if (x.off >= cur.on && x.off - cur.on < 12 * 3600000 && x.dep === cur.arr && (!nx || x.off < nx.off)) nx = x;
+    }
+    if (!nx) return out;
+    out.push(nx);
+    cur = nx;
+  }
+}
+/** Copy a registration to the following legs that have none (or still had the old one). */
+async function propagateReg(g, oldReg) {
+  const changed = [];
+  for (const x of nextLegs(g)) {
+    if (x.reg && x.reg !== oldReg) break; // swap already entered on that leg: stop there
+    if (x.reg === g.reg) continue;
+    const y = { ...x, reg: g.reg, type: g.type || x.type };
+    finalize(y);
+    changed.push(y);
+  }
+  if (changed.length) {
+    await db.putMany('flights', changed);
+    for (const y of changed) S.flights[S.flights.findIndex((z) => z.id === y.id)] = y;
+  }
+  return changed.length;
 }
 
 function crewToText(crew) {
@@ -423,7 +473,7 @@ function editFlight(id, kind = 'flight') {
       <label class="f">Arrivée<input id="fArr" value="${h(f.arr || '')}" autocapitalize="characters" maxlength="4"></label></div>
     <div class="grid2"><label class="f">Off block (UTC)<input type="time" id="fOff" value="${f.off ? isoClock(new Date(f.off)) : ''}"></label>
       <label class="f">On block (UTC)<input type="time" id="fOn" value="${f.on ? isoClock(new Date(f.on)) : ''}"></label></div>
-    <div class="grid2"><label class="f">Immatriculation<input id="fReg" list="regs" value="${h(f.reg || '')}" autocapitalize="characters"></label>
+    <div class="grid2"><label class="f">Immatriculation${!f.reg && prevLeg(f) && prevLeg(f).reg ? ' <span class="muted">(reprise du vol aller, modifiable)</span>' : ''}<input id="fReg" list="regs" value="${h(f.reg || (prevLeg(f) && prevLeg(f).reg) || '')}" autocapitalize="characters"></label>
       <label class="f">Type<select id="fType"><option value=""></option>${typeOpts}</select></label></div>
     ${regDatalist()}
     <div class="grid2">
@@ -477,6 +527,7 @@ function editFlight(id, kind = 'flight') {
       + (g.tkoff ? ` · Déc. ${g.toNight ? 'nuit' : 'jour'}` : '') + (g.ldg ? ` · Att. ${g.ldgNight ? 'nuit' : 'jour'}` : '')
       + ((g.dep && !ad) || (g.arr && !aa) ? ' · <span style="color:var(--bad)">aéroport inconnu</span>' : '');
   };
+  if (!f.reg && $('#fReg').value) { const fl0 = fleetLookup($('#fReg').value); if (fl0) $('#fType').value = fl0.type; else { const pl = prevLeg(f); if (pl && pl.type) $('#fType').value = pl.type; } }
   $('#fReg').addEventListener('change', () => {
     const fl = fleetLookup($('#fReg').value);
     if (fl) {
@@ -496,7 +547,12 @@ function editFlight(id, kind = 'flight') {
     if (!g.dep || !g.arr) return toast('Départ et arrivée requis');
     if (f.planned && !$('#fPlan').checked) g.planned = false;
     // once the user edits a past roster flight, it is confirmed unless they keep "Prévu"
+    const oldReg = orig ? orig.reg : '';
     await saveFlight(g);
+    if (g.reg && g.reg !== oldReg) {
+      const n = await propagateReg(g, oldReg);
+      if (n) { toast(`Immatriculation ${g.reg} reportée sur ${n} vol(s) suivant(s) — modifiable en cas de swap`, 4000); render(); }
+    }
   };
   if (orig) $('#fDel').onclick = () => deleteFlight(f.id);
 }
@@ -528,7 +584,8 @@ function bulkComplete(ids) {
     if (i >= ids.length) { closeDlg(); render(); return; }
     const f = S.flights.find((x) => x.id === ids[i]);
     if (!f) { i++; return step(); }
-    const prevReg = i > 0 ? (S.flights.find((x) => x.id === ids[i - 1]) || {}).reg : '';
+    const pl = prevLeg(f);
+    const prevReg = (pl && pl.reg) || (i > 0 ? (S.flights.find((x) => x.id === ids[i - 1]) || {}).reg : '');
     openDlg(`${i + 1}/${ids.length} · ${f.flightNo} ${f.dep}→${f.arr}`, `<div class="dlg-b">
       <div class="small muted" style="margin-bottom:8px">${fmtDate(f.date)} · prévu ${isoClock(new Date(f.off))}–${isoClock(new Date(f.on))} UTC</div>
       <div class="grid2"><label class="f">Off block réel<input type="time" id="bOff" value="${isoClock(new Date(f.off))}"></label>
