@@ -92,12 +92,13 @@ export function parseRoster(pages) {
 
   const duties = [], flights = [];
   for (const c of cols) {
-    // Past rosters prefix actual times with "A" (A06:39) and may flag airports with "*".
+    // Rosters prefix actual times with "A" (A06:39), estimated times with "E", and may flag airports with "*".
     const act = [], star = [];
     const tk = c.tokens.sort((a, b) => a.top - b.top).map((t) => {
       let x = t.s;
       let a = false;
-      if (/^A\d{2}:\d{2}$/.test(x)) { x = x.slice(1); a = true; }
+      if (/^A\d{2}:\d{2}$/.test(x)) { x = x.slice(1); a = true; } // A = actual
+      else if (/^E\d{2}:\d{2}$/.test(x)) x = x.slice(1); // E = estimated (still planned)
       let st = false;
       if (/^\*[A-Z]{3}$/.test(x)) { x = x.slice(1); st = true; }
       act.push(a); star.push(st);

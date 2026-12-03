@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '31';
+export const APP_VERSION = '32';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -1527,7 +1527,8 @@ function analyzeRoster(r) {
   const from = Date.UTC(+r.period.from.slice(0, 4), +r.period.from.slice(5, 7) - 1, +r.period.from.slice(8, 10));
   const to = Date.UTC(+r.period.to.slice(0, 4), +r.period.to.slice(5, 7) - 1, +r.period.to.slice(8, 10)) + DAY;
   const inPeriod = S.flights.filter((f) => f.off >= from && f.off < to);
-  const replaceable = inPeriod.filter((f) => f.source === 'roster' && f.planned && !f.reg);
+  // flights from an earlier import still "planned" are replaced by the new roster (user data carried over)
+  const replaceable = inPeriod.filter((f) => f.source === 'roster' && f.planned);
   const keep = inPeriod.filter((f) => !replaceable.includes(f));
   const num = (n) => String(n || '').replace(/^[A-Z]{2,3}/, '').replace(/^0+/, '');
   const byNo = new Map(), byRoute = new Map();
@@ -1536,10 +1537,34 @@ function analyzeRoster(r) {
     if (f.flightNo) byNo.set(f.date + '|' + num(f.flightNo), f);
     byRoute.set(f.date + '|' + f.dep + '|' + f.arr, f);
   }
-  const enrich = [], fresh = [], missedPast = [], missedDone = [];
+  const oldByNo = new Map(), oldByRoute = new Map();
+  for (const f of replaceable) {
+    if (f.flightNo) oldByNo.set(f.date + '|' + num(f.flightNo), f);
+    oldByRoute.set(f.date + '|' + f.dep + '|' + f.arr, f);
+  }
+  const enrich = [], fresh = [], missedPast = [], missedDone = [], updated = [], changes = [];
+  const usedOld = new Set();
   let upToDate = 0;
+  const hhmm = (ms) => isoClock(new Date(ms));
   for (const f of r.flights) {
     const ex = byNo.get(f.date + '|' + num(f.flightNo)) || byRoute.get(f.date + '|' + f.dep + '|' + f.arr);
+    const old = !ex && (oldByNo.get(f.date + '|' + num(f.flightNo)) || oldByRoute.get(f.date + '|' + f.dep + '|' + f.arr));
+    if (old && !usedOld.has(old.id)) {
+      usedOld.add(old.id);
+      // same flight as in the previous import: keep its id and what the pilot already entered
+      const g = { ...f, id: old.id, reg: old.reg || f.reg, tkoff: old.tkoff, ldg: old.ldg, training: old.training,
+        remarks: old.remarks, nightManual: old.nightManual, type: old.reg ? old.type : f.type };
+      finalize(g);
+      const what = [];
+      if (old.off !== g.off || old.on !== g.on) what.push(`${hhmm(old.off)}-${hhmm(old.on)} → ${hhmm(g.off)}-${hhmm(g.on)}`);
+      if (old.dep !== g.dep || old.arr !== g.arr) what.push(`${old.dep}-${old.arr} → ${g.dep}-${g.arr}`);
+      const ck = (c) => (c || []).map((x) => nameKey(x.name)).sort().join(',');
+      if (ck(old.crew) !== ck(g.crew)) what.push('équipage : ' + ((g.crew || []).map((c) => titleCase(c.name)).join(', ') || '—'));
+      if (old.planned && !g.planned) what.push('réalisé (heures réelles)');
+      if (what.length) changes.push({ kind: 'mod', f: g, what: what.join(' · ') });
+      updated.push(g);
+      continue;
+    }
     if (ex) {
       const knownCrew = new Set((ex.crew || []).map((c) => nameKey(c.name)));
       const add = (f.crew || []).filter((c) => !knownCrew.has(nameKey(c.name)));
@@ -1552,13 +1577,27 @@ function analyzeRoster(r) {
         if (!g.flightNo) g.flightNo = f.flightNo;
         enrich.push(g);
       } else upToDate++;
-    } else if (f.on > now()) fresh.push(f);
+    } else if (f.on > now()) { fresh.push(f); if (replaceable.length) changes.push({ kind: 'add', f }); }
     else if (!f.planned) missedDone.push(f); // flown: actual times printed on the roster
     else missedPast.push(f); // planned but never logged (cancelled?)
   }
+  const removed = replaceable.filter((f) => !usedOld.has(f.id));
+  for (const f of removed) changes.push({ kind: 'del', f });
+  // duty changes (report, end, activity) against the previous import
+  const dutyChanges = [];
+  for (const d of r.duties) {
+    const o = S.duties.find((x) => x.id === d.id);
+    if (!o) continue;
+    const label = (x) => (x.code === 'FLT' ? (x.sectors || []).map((t) => t.trim()).join(' · ') : x.code) || '—';
+    const t = (x) => (x.start ? hhmm(x.start) : '') + (x.end ? '-' + hhmm(x.end) : '');
+    const relevant = (x) => x.code === 'FLT' || isSimCode(x.code) || (x.start && !x.off);
+    if (!relevant(o) && !relevant(d)) continue;
+    if (label(o) !== label(d) || t(o) !== t(d)) dutyChanges.push({ date: d.date, before: `${label(o)} ${t(o)}`.trim(), after: `${label(d)} ${t(d)}`.trim() });
+  }
+  changes.sort((a, b) => (a.f.off || 0) - (b.f.off || 0));
   const today = isoDate(new Date(now()));
   const kind = r.period.to < today ? 'past' : r.period.from > today ? 'future' : 'current';
-  return { r, kind, replaceable, enrich, fresh, missedPast, missedDone, upToDate };
+  return { r, kind, replaceable: removed, updated, changes, dutyChanges, enrich, fresh, missedPast, missedDone, upToDate };
 }
 
 async function importRosterFiles(files) {
@@ -1595,6 +1634,15 @@ async function importRosterFiles(files) {
   openDlg(results.length === 1 ? `Roster ${fmtDate(results[0].r.period.from)} → ${fmtDate(results[0].r.period.to)}` : `${results.length} rosters`, `<div class="dlg-b">
     ${owner ? `<p class="small">${h(titleCase(owner.name))} · ${h(owner.rank)} · base ${h(owner.base)} · ${h(owner.type)}</p>` : ''}
     ${errors.length ? `<div class="warnbox small" style="margin-bottom:8px">Non lus :<br>${errors.map(h).join('<br>')}</div>` : ''}
+    ${(() => {
+      const ch = results.flatMap((x) => x.changes), dc = results.flatMap((x) => x.dutyChanges);
+      if (!ch.length && !dc.length) return results.some((x) => x.updated.length) ? '<div class="small" style="margin-bottom:8px">✓ Aucun changement par rapport au roster déjà importé.</div>' : '';
+      const ico = { add: '➕', del: '✖', mod: '✎' };
+      return `<div class="card" style="background:var(--bg);margin-bottom:10px"><h2>Changements depuis le dernier import</h2>
+        ${dc.length ? `<div class="small" style="margin-bottom:6px">${dc.map((d) => `<div><b>${fmtDateShort(d.date)}</b> : ${h(d.before)} → <b>${h(d.after)}</b></div>`).join('')}</div>` : ''}
+        ${ch.length ? `<div class="small">${ch.map((c) => `<div>${ico[c.kind]} ${fmtDateShort(c.f.date)} ${h(c.f.flightNo)} ${h(c.f.dep)}-${h(c.f.arr)}${c.kind === 'add' ? ` ${isoClock(new Date(c.f.off))}-${isoClock(new Date(c.f.on))} ajouté` : c.kind === 'del' ? ' supprimé' : ' : ' + h(c.what)}</div>`).join('')}</div>` : ''}
+        <div class="small muted" style="margin-top:6px">Immatriculations, décollages/atterrissages et remarques déjà saisis sont conservés.</div></div>`;
+    })()}
     ${pastL.length ? `<h3 style="margin-top:4px">📒 Rosters passés : mise à jour du carnet</h3>
       <p class="small muted" style="margin:0 0 6px">Les vols déjà dans le carnet reçoivent les noms des pilotes ; vos heures, immatriculations et décollages/atterrissages ne sont pas modifiés. Les mises en place (*) sont comptées en positionnement pour la paye.</p>
       ${table(pastL, [['Vols', (x) => x.r.flights.length], ['Complétés', (x) => x.enrich.length], ['À jour', (x) => x.upToDate], ['Absents', (x) => x.missedDone.length + x.missedPast.length]])}` : ''}
@@ -1617,8 +1665,9 @@ async function importRosterFiles(files) {
       await db.delMany('flights', [...repIds]);
       S.flights = S.flights.filter((f) => !repIds.has(f.id));
       const added = [...x.fresh, ...(addPast ? x.missedPast : []), ...(addDone ? x.missedDone : [])];
-      await db.putMany('flights', [...added, ...x.enrich]);
+      await db.putMany('flights', [...added, ...x.enrich, ...x.updated]);
       S.flights.push(...added);
+      for (const g of x.updated) { const i = S.flights.findIndex((f) => f.id === g.id); if (i >= 0) S.flights[i] = g; else S.flights.push(g); }
       for (const g of x.enrich) S.flights[S.flights.findIndex((f) => f.id === g.id)] = g;
       await db.putMany('duties', x.r.duties);
       const ids = new Set(x.r.duties.map((d) => d.id));
