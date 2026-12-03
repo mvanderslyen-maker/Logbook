@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '32';
+export const APP_VERSION = '33';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -248,6 +248,21 @@ function viewHome(v) {
 
 const MON = ['janv', 'févr', 'mars', 'avr', 'mai', 'juin', 'juil', 'août', 'sept', 'oct', 'nov', 'déc'];
 const monAbbr = (d) => MON[+d.slice(5, 7) - 1] + ' ' + d.slice(2, 4);
+/** Who did the take-off / landing: 'SELF', a colleague's name, 'OTHER' or '' (not recorded). */
+function pfValue(f, kind) {
+  const by = kind === 'to' ? f.toBy : f.ldgBy;
+  if (by) return by;
+  return (kind === 'to' ? f.tkoff : f.ldg) ? 'SELF' : '';
+}
+function pfSelect(id, f, kind) {
+  const cur = pfValue(f, kind);
+  const names = [...new Set([...(f.crew || []).map((c) => titleCase(c.name)), ...(f.picName && f.picName !== 'SELF' ? [titleCase(f.picName)] : [])])];
+  if (cur && !['SELF', 'OTHER', ''].includes(cur) && !names.includes(cur)) names.push(cur);
+  const opt = (v, l) => `<option value="${h(v)}" ${cur === v ? 'selected' : ''}>${h(l)}</option>`;
+  return `<select id="${id}">${opt('', '—')}${opt('SELF', 'Moi')}${names.map((n) => opt(n, n)).join('')}${opt('OTHER', 'Autre pilote')}</select>`;
+}
+const pfShort = (v) => (v === 'SELF' ? '' : v === 'OTHER' ? 'autre' : v.split(' ')[0]);
+
 /** Names of the other pilots on the flight (PIC excluded when already in column 8). */
 function otherPilots(f) {
   return (f.crew || []).filter((c) => !(f.picName && f.picName !== 'SELF' && nameKey(c.name) === nameKey(f.picName)))
@@ -260,8 +275,9 @@ function flightLi(f) {
   }
   const badges = [];
   if (f.night) badges.push(`<span class="badge n" title="nuit">☾ ${fmtHM(f.night)}</span>`);
-  if (f.tkoff) badges.push('<span class="badge">T/O</span>');
-  if (f.ldg) badges.push('<span class="badge">LDG</span>');
+  const toV = pfValue(f, 'to'), ldV = pfValue(f, 'ldg');
+  if (toV) badges.push(`<span class="badge">T/O${toV !== 'SELF' ? ' ' + h(pfShort(toV)) : ''}</span>`);
+  if (ldV) badges.push(`<span class="badge">LDG${ldV !== 'SELF' ? ' ' + h(pfShort(ldV)) : ''}</span>`);
   if (f.planned) badges.push('<span class="badge p">prévu</span>');
   if (f.training) badges.push('<span class="badge">TRG</span>');
   const bd = band(gcNm(f.dep, f.arr));
@@ -398,8 +414,8 @@ function editFlight(id, kind = 'flight') {
       <label class="f">Type<select id="fType"><option value=""></option>${typeOpts}</select></label></div>
     ${regDatalist()}
     <div class="grid2">
-      <label class="check"><input type="checkbox" id="fTo" ${f.tkoff ? 'checked' : ''}> Décollage</label>
-      <label class="check"><input type="checkbox" id="fLdg" ${f.ldg ? 'checked' : ''}> Atterrissage</label>
+      <label class="f">Décollage fait par${pfSelect('fTo', f, 'to')}</label>
+      <label class="f">Atterrissage fait par${pfSelect('fLdg', f, 'ldg')}</label>
     </div>
     <div class="small muted" id="fCalc" style="margin:8px 2px"></div>
     <div class="grid2"><label class="f">Fonction<select id="fRole">
@@ -427,8 +443,8 @@ function editFlight(id, kind = 'flight') {
     if (g.on < g.off) g.on += DAY;
     g.reg = prettyReg($('#fReg').value.trim());
     g.type = $('#fType').value;
-    g.tkoff = $('#fTo').checked;
-    g.ldg = $('#fLdg').checked;
+    g.toBy = $('#fTo').value; g.tkoff = g.toBy === 'SELF';
+    g.ldgBy = $('#fLdg').value; g.ldg = g.ldgBy === 'SELF';
     g.role = $('#fRole').value;
     g.picName = $('#fPic').value.trim() || (g.role === 'PIC' ? 'SELF' : '');
     g.crew = textToCrew($('#fCrew').value);
@@ -504,8 +520,8 @@ function bulkComplete(ids) {
       <div class="grid2"><label class="f">Off block réel<input type="time" id="bOff" value="${isoClock(new Date(f.off))}"></label>
       <label class="f">On block réel<input type="time" id="bOn" value="${isoClock(new Date(f.on))}"></label></div>
       <label class="f">Immatriculation<input id="bReg" list="regs" value="${h(f.reg || prevReg || '')}" autocapitalize="characters"></label>${regDatalist()}
-      <div class="grid2"><label class="check"><input type="checkbox" id="bTo" ${f.tkoff ? 'checked' : ''}> Décollage</label>
-      <label class="check"><input type="checkbox" id="bLdg" ${f.ldg ? 'checked' : ''}> Atterrissage</label></div></div>`,
+      <div class="grid2"><label class="f">Décollage fait par${pfSelect('bTo', f, 'to')}</label>
+      <label class="f">Atterrissage fait par${pfSelect('bLdg', f, 'ldg')}</label></div></div>`,
     `<button class="btn" id="bSkip">Passer</button><button class="btn primary" id="bOk">Valider</button>`);
     $('#bSkip').onclick = () => { i++; step(); };
     $('#bOk').onclick = async () => {
@@ -518,7 +534,7 @@ function bulkComplete(ids) {
       g.reg = prettyReg(reg);
       const fl = fleetLookup(reg);
       if (fl) g.type = fl.type;
-      g.tkoff = $('#bTo').checked; g.ldg = $('#bLdg').checked; g.planned = false;
+      g.toBy = $('#bTo').value; g.tkoff = g.toBy === 'SELF'; g.ldgBy = $('#bLdg').value; g.ldg = g.ldgBy === 'SELF'; g.planned = false;
       finalize(g);
       await db.put('flights', g);
       S.flights[S.flights.findIndex((x) => x.id === g.id)] = g;
@@ -1552,7 +1568,7 @@ function analyzeRoster(r) {
     if (old && !usedOld.has(old.id)) {
       usedOld.add(old.id);
       // same flight as in the previous import: keep its id and what the pilot already entered
-      const g = { ...f, id: old.id, reg: old.reg || f.reg, tkoff: old.tkoff, ldg: old.ldg, training: old.training,
+      const g = { ...f, id: old.id, reg: old.reg || f.reg, tkoff: old.tkoff, ldg: old.ldg, toBy: old.toBy, ldgBy: old.ldgBy, training: old.training,
         remarks: old.remarks, nightManual: old.nightManual, type: old.reg ? old.type : f.type };
       finalize(g);
       const what = [];
