@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '36';
+export const APP_VERSION = '37';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -28,7 +28,7 @@ const S = {
   flightsQuery: '',
   flightsShown: 150,
   easaPage: null,
-  statsTab: 'types',
+  statsTab: 'records',
   pilotQuery: '',
   regQuery: '',
 };
@@ -742,7 +742,7 @@ function printDialog(pages, cum) {
 
 // ---------------------------------------------------------------- STATS
 function viewStats(v) {
-  const tabs = [['types', 'Types'], ['regs', 'Immatriculations'], ['pilots', 'Pilotes'], ['years', 'Années']];
+  const tabs = [['records', 'Records'], ['types', 'Types'], ['regs', 'Immatriculations'], ['pilots', 'Pilotes'], ['years', 'Années']];
   let html = `<div class="seg" style="margin-bottom:12px">${tabs.map(([k, l]) => `<button data-s="${k}" class="${S.statsTab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="sv"></div>`;
   v.innerHTML = html;
   $$('[data-s]').forEach((b) => b.onclick = () => { S.statsTab = b.dataset.s; render(); });
@@ -779,6 +779,8 @@ function viewStats(v) {
     const rq = $('#rq');
     rq.oninput = () => { S.regQuery = rq.value; clearTimeout(rq._t); rq._t = setTimeout(() => { render(); const n = $('#rq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); };
     $$('[data-reg]', sv).forEach((tr) => tr.onclick = () => { S.flightsQuery = tr.dataset.reg; S.flightsShown = 150; go('flights'); });
+  } else if (S.statsTab === 'records') {
+    viewRecords(sv, fl);
   } else if (S.statsTab === 'pilots') {
     const all = ST.pilots(fl);
     const q = normName(S.pilotQuery);
@@ -1418,6 +1420,48 @@ function exportExpenses(list, y) {
     const out = window.XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
     download(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name + '.xlsx');
   }
+}
+
+// ---------------------------------------------------------------- RECORDS
+function viewRecords(sv, fl) {
+  const per = S.recPeriod || 'all';
+  const y = isoDate(new Date()).slice(0, 4);
+  const inP = (f) => per === 'all' || (per === 'year' ? f.date.startsWith(y) : per === 'eu' ? f.date >= '2018' : f.date < '2018');
+  const flights = fl.filter((f) => f.kind === 'flight' && inP(f) && f.block > 0);
+  const withNm = flights.filter((f) => f.dep !== f.arr).map((f) => ({ f, nm: gcNm(f.dep, f.arr) })).filter((x) => x.nm != null);
+  const top = (arr, key, dir, n = 3) => [...arr].sort((a, b) => dir * (key(a) - key(b))).slice(0, n);
+  const fRow = (f, val) => `<li><div class="fl" data-id="${f.id}" style="grid-template-columns:56px 1fr auto">
+      <div class="d"><b>${f.date.slice(8)}</b>${monAbbr(f.date)}</div>
+      <div><div class="r">${h(f.dep)} → ${h(f.arr)} <span class="muted small">${h(f.flightNo || '')}</span></div><div class="s">${h(f.reg || '')} · ${h(typeName(f))}</div></div>
+      <div class="t">${val}</div></div></li>`;
+  const card = (title, items) => `<div class="card" style="padding:12px 12px 4px"><h2>${title}</h2><ul class="list">${items.join('') || '<li class="muted small">—</li>'}</ul></div>`;
+  const longT = top(flights.filter((f) => f.dep !== f.arr), (f) => f.block, -1), shortT = top(flights.filter((f) => f.dep !== f.arr), (f) => f.block, 1);
+  const longD = top(withNm, (x) => x.nm, -1), shortD = top(withNm, (x) => x.nm, 1);
+  const pil = ST.pilots(flights);
+  const pRow = (p, val) => `<li><div class="fl" data-p="${h(p.key)}" style="grid-template-columns:1fr auto"><div><div class="r">${h(titleCase(p.name))}</div><div class="s">${[...p.roles].join('/')} · ${fmtDate(p.first)} → ${fmtDate(p.last)}</div></div><div class="t">${val}</div></div></li>`;
+  const byN = top(pil, (p) => p.n, -1, 5), byH = top(pil, (p) => p.block, -1, 5);
+  const regs = top(ST.byReg(flights), (r) => r.n, -1, 1)[0];
+  const apt = {};
+  flights.forEach((f) => { apt[f.arr] = (apt[f.arr] || 0) + 1; });
+  const topApt = Object.entries(apt).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  const totNm = withNm.reduce((s2, x) => s2 + x.nm, 0);
+  sv.innerHTML = `<div class="seg" style="margin-bottom:10px">${[['all', 'Toute la carrière'], ['eu', 'Depuis 2018'], ['ek', 'Avant 2018'], ['year', y]].map(([k, l]) => `<button data-rp="${k}" class="${per === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div class="card"><h2>En bref</h2><div class="grid2">
+      <div class="kpi"><div class="v">${flights.length}</div><div class="l">vols</div></div>
+      <div class="kpi"><div class="v">${Math.round(totNm).toLocaleString('fr-FR')} NM</div><div class="l">parcourus (${Math.round(totNm / 21600 * 10) / 10} tours de la Terre)</div></div>
+      ${regs ? `<div class="kpi"><div class="v">${h(regs.reg)}</div><div class="l">avion le plus volé (${regs.n} vols)</div></div>` : ''}
+      ${topApt.length ? `<div class="kpi"><div class="v">${topApt.map(([a]) => h(a)).join(' · ')}</div><div class="l">escales les plus fréquentes</div></div>` : ''}
+    </div></div>
+    ${card('Vols les plus longs (temps block)', longT.map((f) => fRow(f, fmtHM(f.block))))}
+    ${card('Vols les plus courts (temps block)', shortT.map((f) => fRow(f, fmtHM(f.block))))}
+    ${card('Vols les plus longs (distance)', longD.map((x) => fRow(x.f, Math.round(x.nm).toLocaleString('fr-FR') + ' NM')))}
+    ${card('Vols les plus courts (distance)', shortD.map((x) => fRow(x.f, Math.round(x.nm) + ' NM')))}
+    ${card('Collègues : le plus de vols ensemble', byN.map((p) => pRow(p, `${p.n} vols`)))}
+    ${card('Collègues : le plus d\'heures ensemble', byH.map((p) => pRow(p, fmtHM(p.block))))}
+    <div class="small muted" style="margin:0 2px 12px">Distance grand cercle entre aéroports. Un chiffre aberrant vient souvent d'une erreur de saisie : touchez le vol pour le corriger.</div>`;
+  $$('[data-rp]', sv).forEach((b) => b.onclick = () => { S.recPeriod = b.dataset.rp; render(); });
+  bindFlightLis(sv);
+  $$('[data-p]', sv).forEach((el) => el.onclick = () => { S.statsTab = 'pilots'; S.pilotQuery = titleCase((pil.find((x) => x.key === el.dataset.p) || {}).name || ''); render(); });
 }
 
 // ---------------------------------------------------------------- MORE: import / settings / backup
