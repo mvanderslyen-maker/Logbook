@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '35';
+export const APP_VERSION = '36';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -261,19 +261,12 @@ function pfSelect(id, f, kind) {
   const opt = (v, l) => `<option value="${h(v)}" ${cur === v ? 'selected' : ''}>${h(l)}</option>`;
   return `<select id="${id}">${opt('', '—')}${opt('SELF', 'Moi')}${names.map((n) => opt(n, n)).join('')}${opt('OTHER', 'Autre pilote')}</select>`;
 }
-/** Big checkbox "I did it" + a "done by" list shown when unchecked. */
+/** Checkbox "c'est moi" (unchecked = the colleague did it). */
 function pfField(prefix, f, kind, label) {
-  const cur = pfValue(f, kind);
-  return `<div class="pf" style="margin-bottom:8px">
-    <label class="check"><input type="checkbox" id="${prefix}Me" ${cur === 'SELF' ? 'checked' : ''}> ✈ ${label} : c'est moi</label>
-    <div id="${prefix}ByBox" ${cur === 'SELF' ? 'hidden' : ''} style="margin-top:4px"><label class="f" style="margin:0">Sinon, fait par${pfSelect(prefix, f, kind)}</label></div></div>`;
+  return `<label class="check"><input type="checkbox" id="${prefix}Me" ${pfValue(f, kind) === 'SELF' ? 'checked' : ''}> ✈ ${label} : c'est moi</label>`;
 }
-function bindPf(prefix) {
-  const me = $('#' + prefix + 'Me'), sel = $('#' + prefix), box = $('#' + prefix + 'ByBox');
-  me.onchange = () => { box.hidden = me.checked; if (me.checked) sel.value = 'SELF'; else if (sel.value === 'SELF') sel.value = ''; sel.dispatchEvent(new Event('input')); };
-  sel.onchange = () => { me.checked = sel.value === 'SELF'; box.hidden = me.checked; };
-}
-const pfRead = (prefix) => ($('#' + prefix + 'Me').checked ? 'SELF' : $('#' + prefix).value === 'SELF' ? '' : $('#' + prefix).value);
+function bindPf() {}
+const pfRead = (prefix) => ($('#' + prefix + 'Me').checked ? 'SELF' : '');
 const pfShort = (v) => (v === 'SELF' ? '' : v === 'OTHER' ? 'autre' : v.split(' ')[0]);
 
 /** Names of the other pilots on the flight (PIC excluded when already in column 8). */
@@ -288,9 +281,8 @@ function flightLi(f) {
   }
   const badges = [];
   if (f.night) badges.push(`<span class="badge n" title="nuit">☾ ${fmtHM(f.night)}</span>`);
-  const toV = pfValue(f, 'to'), ldV = pfValue(f, 'ldg');
-  if (toV) badges.push(`<span class="badge">T/O${toV !== 'SELF' ? ' ' + h(pfShort(toV)) : ''}</span>`);
-  if (ldV) badges.push(`<span class="badge">LDG${ldV !== 'SELF' ? ' ' + h(pfShort(ldV)) : ''}</span>`);
+  if (pfValue(f, 'to') === 'SELF') badges.push('<span class="badge">T/O</span>');
+  if (pfValue(f, 'ldg') === 'SELF') badges.push('<span class="badge">LDG</span>');
   if (f.planned) badges.push('<span class="badge p">prévu</span>');
   if (f.training) badges.push('<span class="badge">TRG</span>');
   const bd = band(gcNm(f.dep, f.arr));
