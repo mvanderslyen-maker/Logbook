@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '33';
+export const APP_VERSION = '34';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -261,6 +261,19 @@ function pfSelect(id, f, kind) {
   const opt = (v, l) => `<option value="${h(v)}" ${cur === v ? 'selected' : ''}>${h(l)}</option>`;
   return `<select id="${id}">${opt('', '—')}${opt('SELF', 'Moi')}${names.map((n) => opt(n, n)).join('')}${opt('OTHER', 'Autre pilote')}</select>`;
 }
+/** Big checkbox "I did it" + a "done by" list shown when unchecked. */
+function pfField(prefix, f, kind, label) {
+  const cur = pfValue(f, kind);
+  return `<div class="pf" style="margin-bottom:8px">
+    <label class="check"><input type="checkbox" id="${prefix}Me" ${cur === 'SELF' ? 'checked' : ''}> ✈ ${label} : c'est moi</label>
+    <div id="${prefix}ByBox" ${cur === 'SELF' ? 'hidden' : ''} style="margin-top:4px"><label class="f" style="margin:0">Sinon, fait par${pfSelect(prefix, f, kind)}</label></div></div>`;
+}
+function bindPf(prefix) {
+  const me = $('#' + prefix + 'Me'), sel = $('#' + prefix), box = $('#' + prefix + 'ByBox');
+  me.onchange = () => { box.hidden = me.checked; if (me.checked) sel.value = 'SELF'; else if (sel.value === 'SELF') sel.value = ''; sel.dispatchEvent(new Event('input')); };
+  sel.onchange = () => { me.checked = sel.value === 'SELF'; box.hidden = me.checked; };
+}
+const pfRead = (prefix) => ($('#' + prefix + 'Me').checked ? 'SELF' : $('#' + prefix).value === 'SELF' ? '' : $('#' + prefix).value);
 const pfShort = (v) => (v === 'SELF' ? '' : v === 'OTHER' ? 'autre' : v.split(' ')[0]);
 
 /** Names of the other pilots on the flight (PIC excluded when already in column 8). */
@@ -414,8 +427,8 @@ function editFlight(id, kind = 'flight') {
       <label class="f">Type<select id="fType"><option value=""></option>${typeOpts}</select></label></div>
     ${regDatalist()}
     <div class="grid2">
-      <label class="f">Décollage fait par${pfSelect('fTo', f, 'to')}</label>
-      <label class="f">Atterrissage fait par${pfSelect('fLdg', f, 'ldg')}</label>
+      <div>${pfField('fTo', f, 'to', 'Décollage')}</div>
+      <div>${pfField('fLdg', f, 'ldg', 'Atterrissage')}</div>
     </div>
     <div class="small muted" id="fCalc" style="margin:8px 2px"></div>
     <div class="grid2"><label class="f">Fonction<select id="fRole">
@@ -443,8 +456,8 @@ function editFlight(id, kind = 'flight') {
     if (g.on < g.off) g.on += DAY;
     g.reg = prettyReg($('#fReg').value.trim());
     g.type = $('#fType').value;
-    g.toBy = $('#fTo').value; g.tkoff = g.toBy === 'SELF';
-    g.ldgBy = $('#fLdg').value; g.ldg = g.ldgBy === 'SELF';
+    g.toBy = pfRead('fTo'); g.tkoff = g.toBy === 'SELF';
+    g.ldgBy = pfRead('fLdg'); g.ldg = g.ldgBy === 'SELF';
     g.role = $('#fRole').value;
     g.picName = $('#fPic').value.trim() || (g.role === 'PIC' ? 'SELF' : '');
     g.crew = textToCrew($('#fCrew').value);
@@ -476,6 +489,7 @@ function editFlight(id, kind = 'flight') {
     if ($('#fRole').value !== 'PIC' && $('#fPic').value === 'SELF') $('#fPic').value = '';
   });
   $$('#dlg input, #dlg select').forEach((el) => el.addEventListener('input', calc));
+  bindPf('fTo'); bindPf('fLdg');
   calc();
   $('#fSave').onclick = async () => {
     const g = read();
@@ -520,10 +534,10 @@ function bulkComplete(ids) {
       <div class="grid2"><label class="f">Off block réel<input type="time" id="bOff" value="${isoClock(new Date(f.off))}"></label>
       <label class="f">On block réel<input type="time" id="bOn" value="${isoClock(new Date(f.on))}"></label></div>
       <label class="f">Immatriculation<input id="bReg" list="regs" value="${h(f.reg || prevReg || '')}" autocapitalize="characters"></label>${regDatalist()}
-      <div class="grid2"><label class="f">Décollage fait par${pfSelect('bTo', f, 'to')}</label>
-      <label class="f">Atterrissage fait par${pfSelect('bLdg', f, 'ldg')}</label></div></div>`,
+      <div class="grid2"><div>${pfField('bTo', f, 'to', 'Décollage')}</div><div>${pfField('bLdg', f, 'ldg', 'Atterrissage')}</div></div></div>`,
     `<button class="btn" id="bSkip">Passer</button><button class="btn primary" id="bOk">Valider</button>`);
     $('#bSkip').onclick = () => { i++; step(); };
+    bindPf('bTo'); bindPf('bLdg');
     $('#bOk').onclick = async () => {
       const a = parseClock($('#bOff').value), b = parseClock($('#bOn').value);
       const d0 = new Date(f.off);
@@ -534,7 +548,7 @@ function bulkComplete(ids) {
       g.reg = prettyReg(reg);
       const fl = fleetLookup(reg);
       if (fl) g.type = fl.type;
-      g.toBy = $('#bTo').value; g.tkoff = g.toBy === 'SELF'; g.ldgBy = $('#bLdg').value; g.ldg = g.ldgBy === 'SELF'; g.planned = false;
+      g.toBy = pfRead('bTo'); g.tkoff = g.toBy === 'SELF'; g.ldgBy = pfRead('bLdg'); g.ldg = g.ldgBy === 'SELF'; g.planned = false;
       finalize(g);
       await db.put('flights', g);
       S.flights[S.flights.findIndex((x) => x.id === g.id)] = g;
