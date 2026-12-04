@@ -1,5 +1,5 @@
 // Carnet de vol — application (PWA, hors ligne, données stockées sur le téléphone).
-import { db, requestPersistence } from './db.js';
+import { db, hooks, requestPersistence } from './db.js';
 import { loadAirportsText, airport } from './airports.js';
 import { setFleet, fleetList, fleetLookup, typeInfo, canonType, prettyReg, TYPES } from './types.js';
 import { finalize, isPast, functionTimes, engineTimes, dedupKey } from './flight.js';
@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '37';
+export const APP_VERSION = '38';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -49,6 +49,9 @@ async function boot() {
   S.payExtras = await db.getMeta('payExtras', {});
   S.ftlTable = await db.getMeta('ftlTable', null);
   S.rateVersions = await db.getMeta('rateVersions', null);
+  S.lastBackup = await db.getMeta('lastBackup', 0);
+  S.changesSinceBackup = await db.getMeta('changesSinceBackup', 0);
+  hooks.onChange = onDataChange;
   setRateVersions(S.rateVersions);
   const extraFleet = await db.getMeta('fleetExtra', {});
   setFleet({ ...fleet, ...extraFleet });
@@ -233,8 +236,9 @@ function viewHome(v) {
       <div class="kpi"><div class="v">${fmtHMBig(all.sim)}</div><div class="l">Simulateur</div></div>
     </div></div>`;
 
-  v.innerHTML = (S.settings.rank ? '' : profileCardHtml()) + dutyHtml + todoHtml + winHtml + ftlHtml + recHtml + totHtml + (S.settings.rank ? profileCardHtml() : '');
+  v.innerHTML = backupBannerHtml() + (S.settings.rank ? '' : profileCardHtml()) + dutyHtml + todoHtml + winHtml + ftlHtml + recHtml + totHtml + (S.settings.rank ? profileCardHtml() : '');
   bindProfileCard();
+  if ($('#bkNow')) $('#bkNow').onclick = shareBackup;
   $$('#winSeg button').forEach((b) => b.onclick = async () => {
     S.settings.window = b.dataset.w === 'custom' ? 'custom' : +b.dataset.w;
     await saveSettings(); render();
@@ -1464,6 +1468,79 @@ function viewRecords(sv, fl) {
   $$('[data-p]', sv).forEach((el) => el.onclick = () => { S.statsTab = 'pilots'; S.pilotQuery = titleCase((pil.find((x) => x.key === el.dataset.p) || {}).name || ''); render(); });
 }
 
+
+// ---------------------------------------------------------------- AUTOMATIC COPIES & BACKUP REMINDER
+const SNAP_KEEP = 10;
+let snapTimer = null, pendingChanges = 0;
+function backupData() {
+  return { app: 'carnet-de-vol', version: 1, exported: new Date().toISOString(), settings: S.settings, prior: S.prior, flights: S.flights, duties: S.duties, expenses: S.expenses, payExtras: S.payExtras, ftlTable: S.ftlTable, rateVersions: S.rateVersions };
+}
+function onDataChange() {
+  pendingChanges++;
+  clearTimeout(snapTimer);
+  snapTimer = setTimeout(takeSnapshot, 20000); // a copy 20 s after the last change
+}
+async function takeSnapshot() {
+  clearTimeout(snapTimer);
+  if (!pendingChanges) return;
+  const n = pendingChanges;
+  pendingChanges = 0;
+  try {
+    await db.putMany('snapshots', [{ ts: Date.now(), n: S.flights.length, data: JSON.stringify(backupData()) }]);
+    const all = (await db.all('snapshots')).sort((a, b) => b.ts - a.ts);
+    if (all.length > SNAP_KEEP) await db.delMany('snapshots', all.slice(SNAP_KEEP).map((x) => x.ts));
+    S.changesSinceBackup = (S.changesSinceBackup || 0) + n;
+    await db.setMeta('changesSinceBackup', S.changesSinceBackup);
+  } catch (e) { console.error('snapshot', e); }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') takeSnapshot(); });
+
+function backupDue() {
+  const last = S.lastBackup || 0, ch = S.changesSinceBackup || 0;
+  if (!S.flights.length || !ch) return false;
+  return !last || ch >= 10 || Date.now() - last > 14 * DAY;
+}
+function backupBannerHtml() {
+  if (!backupDue()) return '';
+  const since = S.lastBackup ? `depuis la dernière sauvegarde (${fmtDate(isoDate(new Date(S.lastBackup)))})` : 'sans sauvegarde externe';
+  return `<div class="card" style="border-left:4px solid var(--warn)"><div class="spread"><div><b>Sauvegarde conseillée</b><div class="small muted">${S.changesSinceBackup} modification(s) ${since}.</div></div>
+    <button class="btn primary" id="bkNow">Sauvegarder</button></div></div>`;
+}
+/** One-tap backup: share sheet (Drive, mail, Fichiers…) where available, else a download. */
+async function shareBackup() {
+  const name = `carnet-sauvegarde-${isoDate(new Date())}.json`;
+  const blob = new Blob([JSON.stringify(backupData())], { type: 'application/json' });
+  let done = false;
+  try {
+    const file = new File([blob], name, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: 'Sauvegarde carnet de vol' });
+      done = true;
+    }
+  } catch (e) {
+    if (e && e.name === 'AbortError') return; // the pilot cancelled
+  }
+  if (!done) download(blob, name);
+  S.lastBackup = Date.now(); S.changesSinceBackup = 0;
+  await db.setMeta('lastBackup', S.lastBackup);
+  await db.setMeta('changesSinceBackup', 0);
+  toast('Sauvegarde faite');
+  render();
+}
+async function showSnapshots() {
+  const all = (await db.all('snapshots')).sort((a, b) => b.ts - a.ts);
+  openDlg('Copies automatiques', `<div class="dlg-b">
+    <p class="small muted" style="margin-top:0">L'application garde les ${SNAP_KEEP} dernières copies de votre carnet, prises automatiquement après vos modifications. Elles restent dans le téléphone : elles protègent contre une erreur de saisie ou d'import, pas contre la perte du téléphone.</p>
+    ${all.length ? `<ul class="list">${all.map((x) => `<li><div class="spread" style="padding:8px 0"><div><b>${new Date(x.ts).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}</b><div class="small muted">${x.n} entrées</div></div><button class="btn" data-snap="${x.ts}">Restaurer</button></div></li>`).join('')}</ul>` : '<div class="empty">Aucune copie pour l\'instant.</div>'}</div>`, '');
+  $$('[data-snap]').forEach((b) => b.onclick = async () => {
+    const x = all.find((y) => String(y.ts) === b.dataset.snap);
+    if (!x) return;
+    closeDlg();
+    await takeSnapshot();
+    await restoreData(JSON.parse(x.data));
+  });
+}
+
 // ---------------------------------------------------------------- MORE: import / settings / backup
 function viewMore(v) {
   const p = S.prior || {};
@@ -1521,6 +1598,8 @@ function viewMore(v) {
       <button class="btn" id="bkCsv">⬇ Export CSV</button>
     </div>
     <div class="small muted" style="margin-top:8px">${S.flights.length} entrées · ${S.expenses.length} frais · ${S.duties.length} jours de roster</div>
+    <button class="btn block" id="bkSnaps" style="margin-top:12px">🕘 Copies automatiques (retour en arrière)</button>
+    <div class="small muted" style="margin-top:6px">Dernière sauvegarde externe : ${S.lastBackup ? fmtDate(isoDate(new Date(S.lastBackup))) : 'jamais'}${S.changesSinceBackup ? ` · ${S.changesSinceBackup} modification(s) depuis` : ''}</div>
     <button class="btn danger block" id="wipe" style="margin-top:12px">Tout effacer</button></div>
 
   <div class="card small"><b>Noms des pilotes</b> : ${S.flights.filter((f) => (f.crew || []).length).length} vols en ont · ${S.flights.filter((f) => f.date >= '2018' && f.kind === 'flight' && !(f.crew || []).length).length} vols depuis 2018 n'en ont pas${(() => { const ms = [...new Set(S.flights.filter((f) => f.date >= '2026' && f.kind === 'flight' && !(f.crew || []).length && isPast(f)).map((f) => f.date.slice(0, 7)))].sort(); return ms.length ? ` (mois 2026 sans nom : ${ms.join(', ')} → importez ces rosters)` : ''; })()}</div>
@@ -1555,6 +1634,7 @@ function viewMore(v) {
   };
   bindRatesCard();
   $('#bkJson').onclick = backupJson;
+  $('#bkSnaps').onclick = showSnapshots;
   $('#bkRestore').onchange = (e) => restoreJson(e.target.files[0]);
   $('#bkCsv').onclick = () => downloadCsv(S.flights, `carnet-${isoDate(new Date())}.csv`);
   $('#bkXlsx').onclick = exportXlsx;
@@ -1822,9 +1902,7 @@ function download(blob, name) {
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
 async function backupJson() {
-  const data = { app: 'carnet-de-vol', version: 1, exported: new Date().toISOString(), settings: S.settings, prior: S.prior, flights: S.flights, duties: S.duties, expenses: S.expenses, payExtras: S.payExtras, ftlTable: S.ftlTable, rateVersions: S.rateVersions };
-  download(new Blob([JSON.stringify(data)], { type: 'application/json' }), `carnet-sauvegarde-${isoDate(new Date())}.json`);
-  await db.setMeta('lastBackup', Date.now());
+  await shareBackup();
 }
 async function restoreJson(file) {
   if (!file) return;
