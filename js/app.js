@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '38';
+export const APP_VERSION = '39';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -49,6 +49,7 @@ async function boot() {
   S.payExtras = await db.getMeta('payExtras', {});
   S.ftlTable = await db.getMeta('ftlTable', null);
   S.rateVersions = await db.getMeta('rateVersions', null);
+  S.sncLog = await db.getMeta('sncLog', {});
   S.lastBackup = await db.getMeta('lastBackup', 0);
   S.changesSinceBackup = await db.getMeta('changesSinceBackup', 0);
   hooks.onChange = onDataChange;
@@ -1473,7 +1474,7 @@ function viewRecords(sv, fl) {
 const SNAP_KEEP = 10;
 let snapTimer = null, pendingChanges = 0;
 function backupData() {
-  return { app: 'carnet-de-vol', version: 1, exported: new Date().toISOString(), settings: S.settings, prior: S.prior, flights: S.flights, duties: S.duties, expenses: S.expenses, payExtras: S.payExtras, ftlTable: S.ftlTable, rateVersions: S.rateVersions };
+  return { app: 'carnet-de-vol', version: 1, exported: new Date().toISOString(), settings: S.settings, prior: S.prior, flights: S.flights, duties: S.duties, expenses: S.expenses, payExtras: S.payExtras, ftlTable: S.ftlTable, rateVersions: S.rateVersions, sncLog: S.sncLog };
 }
 function onDataChange() {
   pendingChanges++;
@@ -1539,6 +1540,66 @@ async function showSnapshots() {
     await takeSnapshot();
     await restoreData(JSON.parse(x.data));
   });
+}
+
+
+// ---------------------------------------------------------------- SHORT NOTICE CHANGE (booklet OPS - Disruption / SNC)
+const isStandbyCode = (c) => /^(ADTY|ESBY|LSBY|[CEPL]S(B[EL]|EK|LK|BY))$/i.test(c || '');
+const endsAway = (d, base) => !!(d && d.legs && d.legs.length && base && d.legs[d.legs.length - 1].arr !== base);
+/** Classify one roster change notified at time T (ms, UTC). Returns {snc:bool|null, reason, inWindow}. */
+function sncVerdict(c, T) {
+  const o = c.o, d = c.d, H = 3600000;
+  const starts = [o.start, d.start].filter(Boolean);
+  if (!starts.length) return { snc: false, reason: 'jour sans duty', inWindow: false };
+  const first = Math.min(...starts);
+  const lead = first - T;
+  if (lead <= 0) return { snc: null, reason: 'changement reçu après le début du duty', inWindow: false };
+  if (lead > 72 * H) return { snc: false, reason: `reçu ${Math.floor(lead / H)} h avant : hors fenêtre SNC (72 h)`, inWindow: false };
+  const oFlt = o.code === 'FLT' || (o.start && !o.off && !isStandbyCode(o.code));
+  const dFlt = d.code === 'FLT' || (d.start && !d.off && !isStandbyCode(d.code));
+  const oSb = isStandbyCode(o.code), dSb = isStandbyCode(d.code);
+  const fmtd = (ms) => fmtHM(Math.round(Math.abs(ms) / 60000));
+  if (o.off || (!o.start && !oSb)) {
+    if (d.start) return { snc: false, reason: 'jour off remplacé par une activité : pas un SNC, mais un WIDO / WFLY (vous pouvez refuser)', inWindow: true, offDay: true };
+    return { snc: false, reason: 'jour off', inWindow: true };
+  }
+  if (oSb && dSb) {
+    if (d.start < o.start) return { snc: true, reason: `réserve avancée de ${fmtd(o.start - d.start)}`, inWindow: true };
+    return { snc: false, reason: 'réserve non avancée', inWindow: true };
+  }
+  if (oSb && dFlt) {
+    const lim = o.start + 90 * 60000;
+    if (d.start < lim) return { snc: true, reason: `duty à ${isoClock(new Date(d.start))}Z, avant début de réserve + 90 min (${isoClock(new Date(lim))}Z)`, inWindow: true };
+    return { snc: false, reason: `duty après début de réserve + 90 min : pouvait être donné le jour même`, inWindow: true };
+  }
+  if (oFlt && dSb) return { snc: false, reason: 'duty remplacé par une réserve : si vous êtes appelé hors ±2 h du duty initial, ce sera un SNC', inWindow: true };
+  if (oFlt && !d.start) return { snc: false, reason: 'duty supprimé', inWindow: true };
+  if (oFlt && dFlt) {
+    const why = [];
+    if (o.start && d.start && o.start - d.start >= 2 * H) why.push(`report avancé de ${fmtd(o.start - d.start)}`);
+    if (o.end && d.end && d.end - o.end >= 2 * H) why.push(`fin de duty retardée de ${fmtd(d.end - o.end)}`);
+    if (endsAway(d, c.base) && !endsAway(o, c.base)) why.push('night stop ajouté');
+    if (why.length) return { snc: true, reason: why.join(' · '), inWindow: true };
+    return { snc: false, reason: 'changement dans la marge de ±2 h, sans night stop ajouté', inWindow: true };
+  }
+  return { snc: false, reason: 'changement non classé : vérifiez avec le booklet', inWindow: true };
+}
+function sncRefusalsUsed(year) {
+  return Object.values(S.sncLog || {}).filter((x) => x.decision === 'refuse' && String(x.date).startsWith(year)).length;
+}
+function sncBoxHtml(dc, T) {
+  if (!dc.length) return '';
+  const rows = dc.map((c, i) => ({ c, i, v: sncVerdict(c, T) }));
+  const year = new Date(T).getUTCFullYear();
+  const used = sncRefusalsUsed(String(year));
+  const any = rows.some((x) => x.v.snc);
+  return `<div class="card" style="margin-bottom:10px"><h2>Short Notice Change (SNC)</h2>
+    <label class="f">Changement reçu le (heure du téléphone)<input type="datetime-local" id="sncT" value="${(() => { const d = new Date(T - new Date(T).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); })()}"></label>
+    <div class="small">${rows.map(({ c, i, v }) => `<div style="padding:6px 0;border-bottom:1px solid var(--line)">
+      <b>${fmtDateShort(c.date)}</b> ${v.snc ? '<span class="badge p">SNC</span>' : v.offDay ? '<span class="badge">WIDO / WFLY</span>' : '<span class="badge">pas un SNC</span>'}<br>
+      <span class="muted">${h(c.before)} → ${h(c.after)}</span><br>${h(v.reason)}
+      ${v.snc ? `<div class="row" style="margin-top:4px"><label class="check" style="padding:4px 8px"><input type="radio" name="snc${i}" value="accept" checked> Accepté (prime ${fmtMoney(versionFor(c.date.slice(0, 7)).snc, 'EUR')})</label><label class="check" style="padding:4px 8px"><input type="radio" name="snc${i}" value="refuse"> Refusé</label></div>` : ''}</div>`).join('')}</div>
+    <div class="small muted" style="margin-top:6px">Fenêtre SNC : 72 h avant le début du duty (heures UTC). Refus utilisés en ${year} : <b>${used}/12</b>.${any ? ' Si vous refusez un SNC, réimportez ensuite le roster corrigé par crewing.' : ''} Changement reçu en jour off ou en congé : pas d'obligation de l'accepter. Une perturbation massive dans les 12 h avant le duty suspend le droit de refus.</div></div>`;
 }
 
 // ---------------------------------------------------------------- MORE: import / settings / backup
@@ -1795,7 +1856,7 @@ function analyzeRoster(r) {
     const t = (x) => (x.start ? hhmm(x.start) : '') + (x.end ? '-' + hhmm(x.end) : '');
     const relevant = (x) => x.code === 'FLT' || isSimCode(x.code) || (x.start && !x.off);
     if (!relevant(o) && !relevant(d)) continue;
-    if (label(o) !== label(d) || t(o) !== t(d)) dutyChanges.push({ date: d.date, before: `${label(o)} ${t(o)}`.trim(), after: `${label(d)} ${t(d)}`.trim() });
+    if (label(o) !== label(d) || t(o) !== t(d)) dutyChanges.push({ date: d.date, before: `${label(o)} ${t(o)}`.trim(), after: `${label(d)} ${t(d)}`.trim(), o, d, base: (r.owner && r.owner.base) || S.settings.base });
   }
   changes.sort((a, b) => (a.f.off || 0) - (b.f.off || 0));
   const today = isoDate(new Date(now()));
@@ -1837,6 +1898,7 @@ async function importRosterFiles(files) {
   openDlg(results.length === 1 ? `Roster ${fmtDate(results[0].r.period.from)} → ${fmtDate(results[0].r.period.to)}` : `${results.length} rosters`, `<div class="dlg-b">
     ${owner ? `<p class="small">${h(titleCase(owner.name))} · ${h(owner.rank)} · base ${h(owner.base)} · ${h(owner.type)}</p>` : ''}
     ${errors.length ? `<div class="warnbox small" style="margin-bottom:8px">Non lus :<br>${errors.map(h).join('<br>')}</div>` : ''}
+    <div id="sncBox">${sncBoxHtml(results.flatMap((x) => x.dutyChanges), now())}</div>
     ${(() => {
       const ch = results.flatMap((x) => x.changes), dc = results.flatMap((x) => x.dutyChanges);
       if (!ch.length && !dc.length) return results.some((x) => x.updated.length) ? '<div class="small" style="margin-bottom:8px">✓ Aucun changement par rapport au roster déjà importé.</div>' : '';
@@ -1859,7 +1921,26 @@ async function importRosterFiles(files) {
       <label class="check" style="margin-top:8px"><input type="checkbox" id="addPast"> Les ajouter quand même (à compléter)</label></div>` : ''}
   </div>`,
   `<button class="btn primary" id="doRos">Importer</button>`);
+  const allDc = results.flatMap((x) => x.dutyChanges);
+  let sncT = now();
+  const bindSnc = () => {
+    const el = $('#sncT');
+    if (el) el.onchange = () => { const t = new Date(el.value).getTime(); if (!isNaN(t)) { sncT = t; $('#sncBox').innerHTML = sncBoxHtml(allDc, sncT); bindSnc(); } };
+  };
+  bindSnc();
   $('#doRos').onclick = async () => {
+    // SNC decisions: accepted SNCs are paid (prime de disponibilité immédiate), refusals count towards the 12 per year
+    S.sncLog = S.sncLog || {};
+    allDc.forEach((c, i) => {
+      const v = sncVerdict(c, sncT);
+      if (!v.snc) return;
+      const dec = (document.querySelector(`input[name="snc${i}"]:checked`) || {}).value || 'accept';
+      S.sncLog[c.date] = { date: c.date, decision: dec, reason: v.reason, received: new Date(sncT).toISOString() };
+      if (dec === 'accept') c.d.snc = true;
+    });
+    await db.setMeta('sncLog', S.sncLog);
+    // keep an SNC flag from an earlier import of the same day
+    for (const x of results) for (const d of x.r.duties) { const o = S.duties.find((y) => y.id === d.id); if (o && o.snc && d.snc == null) d.snc = o.snc; }
     const addPast = $('#addPast') && $('#addPast').checked;
     const addDone = $('#addDone') && $('#addDone').checked;
     let nAdded = 0, nEnriched = 0;
@@ -1923,6 +2004,7 @@ async function restoreData(data) {
     S.flights = data.flights; S.duties = data.duties || [];
     if (data.payExtras) { S.payExtras = data.payExtras; await db.setMeta('payExtras', S.payExtras); }
     if (data.rateVersions) { await saveRates(data.rateVersions); }
+    if (data.sncLog) { S.sncLog = data.sncLog; await db.setMeta('sncLog', S.sncLog); }
     if (data.ftlTable) { S.ftlTable = data.ftlTable; await db.setMeta('ftlTable', S.ftlTable); }
     if (Array.isArray(data.expenses)) { await db.clear('expenses'); await db.putMany('expenses', data.expenses); S.expenses = data.expenses; }
     S.settings = { ...S.settings, ...(data.settings || {}) }; await saveSettings();

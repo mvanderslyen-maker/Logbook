@@ -266,7 +266,8 @@ export function autoCounts(flights, duties, base) {
   }
   const fd = fromDuties(duties);
   const cpD = duties.filter((d) => /^A?LVE$/i.test(d.code || '')).length;
-  if (fd) return { ...fd, adtyShort: adtyS, adtyLong: adtyL, cpDays: cpD, source: 'roster' };
+  const sncN = duties.filter((d) => d.snc).length;
+  if (fd) return { ...fd, adtyShort: adtyS, adtyLong: adtyL, cpDays: cpD, snc: sncN, source: 'roster' };
   const fl = flights.filter((f) => f.kind === 'flight').sort((a, b) => a.off - b.off);
   if (!base) {
     const c = {};
@@ -288,5 +289,5 @@ export function autoCounts(flights, duties, base) {
   const positioning = duties.reduce((n, d) => n + (d.positioning || 0), 0);
   const cse = duties.filter((d) => d.cse || /^(FUMT|CSE|CSSCT)$/i.test(d.code || '')).length;
   const cpDays = duties.filter((d) => /^A?LVE$/i.test(d.code || '')).length;
-  return { nightStops, adtyShort, adtyLong, positioning, cpDays, cse, base };
+  return { nightStops, adtyShort, adtyLong, positioning, cpDays, cse, snc: duties.filter((d) => d.snc).length, base };
 }
