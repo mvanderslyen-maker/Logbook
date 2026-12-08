@@ -163,4 +163,18 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
   #print .easa tfoot td { font-size: 7.6pt; }
   #print .ph { display: flex; justify-content: space-between; font-size: 8pt; margin-bottom: 3pt; }
   #print .sig { font-size: 7.5pt; margin-top: 4pt; display: flex; justify-content: space-between; }
+  @page exp { size: A4 portrait; margin: 14mm 12mm; }
+  #print .pgx { page: exp; font-size: 10pt; font-family: system-ui, sans-serif; }
+  #print .xh { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 1.5pt solid #000; padding-bottom: 4pt; margin-bottom: 10pt; }
+  #print .xt { font-size: 15pt; font-weight: 700; }
+  #print h3 { font-size: 11.5pt; margin: 12pt 0 4pt; }
+  #print .xtab { width: 100%; border-collapse: collapse; font-size: 9pt; }
+  #print .xtab th, #print .xtab td { border-bottom: .5pt solid #999; padding: 3pt 4pt; text-align: left; vertical-align: top; }
+  #print .xtab thead th { background: #eee !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; border-bottom: 1pt solid #000; }
+  #print .xtab tfoot td { font-weight: 700; border-top: 1pt solid #000; border-bottom: 0; }
+  #print .xtab .n { text-align: right; white-space: nowrap; }
+  #print .xtab tr.sub td { font-weight: 700; border-bottom: 1pt solid #000; }
+  #print .xtab tr { break-inside: avoid; }
+  #print .xs { font-size: 8pt; color: #444; }
+  #print .xnote { margin-top: 14pt; font-size: 9pt; color: #333; }
 }

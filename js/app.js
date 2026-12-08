@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '39';
+export const APP_VERSION = '40';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -899,7 +899,7 @@ function fdpHtml(d) {
 // ---------------------------------------------------------------- PAY
 function viewPay(v) {
   const sub = S.paySub || 'slip';
-  v.innerHTML = `<div class="seg" style="margin-bottom:12px"><button data-ps="slip" class="${sub === 'slip' ? 'on' : ''}">Fiche de paye</button><button data-ps="exp" class="${sub === 'exp' ? 'on' : ''}">Frais commuting</button></div><div id="pv"></div>`;
+  v.innerHTML = `<div class="seg" style="margin-bottom:12px"><button data-ps="slip" class="${sub === 'slip' ? 'on' : ''}">Fiche de paye</button><button data-ps="exp" class="${sub === 'exp' ? 'on' : ''}">Frais réels</button></div><div id="pv"></div>`;
   $$('[data-ps]').forEach((b) => b.onclick = () => { S.paySub = b.dataset.ps; render(); });
   if (sub === 'exp') return viewExpenses($('#pv'));
   viewPayslip($('#pv'));
@@ -1277,42 +1277,77 @@ async function fillMissingRates(list) {
   return { ok, ko };
 }
 
+const EXP_CATS = [
+  { id: 'vol', label: 'Billets d\'avion', group: 'Transports', icon: '✈︎' },
+  { id: 'sol', label: 'Taxi, train, voiture, parking', group: 'Transports', icon: '🚕' },
+  { id: 'loyer', label: 'Location / loyer', group: 'Logement', icon: '🏠' },
+  { id: 'hotel', label: 'Hôtel', group: 'Logement', icon: '🛏' },
+  { id: 'autre', label: 'Autres frais', group: 'Autres', icon: '•' },
+];
+const EXP_GROUPS = ['Transports', 'Logement', 'Autres'];
+const expCat = (e) => EXP_CATS.find((c) => c.id === (e.cat || 'vol')) || EXP_CATS[0];
+const expTitle = (e) => (e.cat || 'vol') === 'vol' ? `${e.dep || '?'} → ${e.arr || '?'}${e.flightNo ? ' · ' + e.flightNo : ''}` : (e.label || expCat(e).label);
+const expDetail = (e) => {
+  const x = [];
+  if ((e.cat || 'vol') !== 'vol' && e.supplier) x.push(e.supplier);
+  if (e.dateTo && e.dateTo !== e.date) x.push(`du ${fmtDate(e.date)} au ${fmtDate(e.dateTo)}`);
+  if (e.ticket) x.push('Réf. ' + e.ticket);
+  if (e.note) x.push(e.note);
+  return x.join(' · ');
+};
+function expTotals(list) {
+  const cats = EXP_CATS.map((c) => {
+    const l = list.filter((e) => expCat(e).id === c.id);
+    return { ...c, n: l.length, eur: l.reduce((s, e) => s + (eurOf(e) || 0), 0) };
+  });
+  const groups = EXP_GROUPS.map((g) => ({ g, eur: cats.filter((c) => c.group === g).reduce((s, c) => s + c.eur, 0), n: cats.filter((c) => c.group === g).reduce((s, c) => s + c.n, 0) }));
+  return { cats, groups, total: cats.reduce((s, c) => s + c.eur, 0) };
+}
+
 function viewExpenses(v) {
   if (S.expYear == null) S.expYear = fyOf(isoDate(new Date()));
   const y = S.expYear;
   const [from, to] = fyRange(y);
-  const list = S.expenses.filter((e) => e.date >= from && e.date <= to).sort((a, b) => b.date.localeCompare(a.date));
-  const missing = list.filter((e) => eurOf(e) == null);
-  const totalEur = list.reduce((s, e) => s + (eurOf(e) || 0), 0);
+  const all = S.expenses.filter((e) => e.date >= from && e.date <= to).sort((a, b) => b.date.localeCompare(a.date));
+  const flt = S.expCat || '';
+  const list = flt ? all.filter((e) => expCat(e).id === flt) : all;
+  const missing = all.filter((e) => eurOf(e) == null);
+  const T = expTotals(all);
   const byCur = new Map();
-  for (const e of list) if (e.currency && e.currency !== 'EUR') byCur.set(e.currency, (byCur.get(e.currency) || 0) + (+e.cost || 0));
-  $('#topActions').innerHTML = '<button id="expExp">Exporter</button>';
+  for (const e of all) if (e.currency && e.currency !== 'EUR') byCur.set(e.currency, (byCur.get(e.currency) || 0) + (+e.cost || 0));
+  $('#topActions').innerHTML = '<button id="expPdf">PDF</button><button id="expExp">Excel</button>';
   v.innerHTML = `
     <div class="pager">
       <button class="btn" id="eyPrev">‹</button>
       <div style="text-align:center"><b>Année fiscale ${fyLabel(y)}</b><div class="small muted">${fmtDate(from)} – ${fmtDate(to)}</div></div>
       <button class="btn" id="eyNext">›</button>
     </div>
-    <div class="card"><h2>Total des frais de commuting (en euros)</h2>
-      <div class="big">${h(fmtMoney(totalEur, 'EUR'))}</div>
-      <div class="small muted" style="margin-top:4px">${list.length} trajet(s)${byCur.size ? ` · dont ${[...byCur].map(([c, t]) => h(fmtMoney(t, c))).join(', ')} convertis au cours du jour de chaque opération` : ''}</div>
+    <div class="card"><h2>Total des frais réels (en euros)</h2>
+      <div class="big">${h(fmtMoney(T.total, 'EUR'))}</div>
+      <table class="kv" style="width:100%;margin-top:8px;font-size:14px">${T.groups.filter((g) => g.n).map((g) => `
+        <tr><td><b>${g.g}</b></td><td style="text-align:right"><b>${h(fmtMoney(g.eur, 'EUR'))}</b></td></tr>
+        ${T.cats.filter((c) => c.group === g.g && c.n).map((c) => `<tr class="muted"><td style="padding-left:12px">${c.label} (${c.n})</td><td style="text-align:right">${h(fmtMoney(c.eur, 'EUR'))}</td></tr>`).join('')}`).join('')}</table>
+      <div class="small muted" style="margin-top:4px">${all.length} frais${byCur.size ? ` · dont ${[...byCur].map(([c, t]) => h(fmtMoney(t, c))).join(', ')} convertis au cours du jour de chaque opération` : ''}</div>
       ${missing.length ? `<div class="warnbox small" style="margin-top:8px">${missing.length} montant(s) sans cours de change (pas de réseau à la saisie) : non comptés dans le total.<br><button class="btn" id="fxFill" style="margin-top:6px">Récupérer les cours manquants</button></div>` : ''}</div>
+    <div class="seg" style="margin-bottom:8px;flex-wrap:wrap"><button data-ecat="" class="${flt ? '' : 'on'}">Tous</button>${EXP_CATS.map((c) => `<button data-ecat="${c.id}" class="${flt === c.id ? 'on' : ''}">${c.icon} ${c.label.split(/[ ,/]/)[0]}</button>`).join('')}</div>
     <div class="card" style="padding:0 12px"><ul class="list">${list.map((e) => {
       const eur = eurOf(e);
       return `<li><div class="fl" data-exp="${e.id}">
         <div class="d"><b>${e.date.slice(8)}</b>${monAbbr(e.date)}</div>
-        <div><div class="r">${h(e.dep)} → ${h(e.arr)} <span class="muted small">${h(e.flightNo || '')}</span></div>
-          <div class="s">${e.ticket ? 'Réf. ' + h(e.ticket) : 'sans référence'}${e.note ? ' · ' + h(e.note) : ''}${e.currency !== 'EUR' && e.rateEUR ? ` · 1 ${h(e.currency)} = ${e.rateEUR.toFixed(4)} €` : ''}</div></div>
+        <div><div class="r">${expCat(e).icon} ${h(expTitle(e))}</div>
+          <div class="s">${h(expDetail(e)) || (expCat(e).id === 'vol' ? 'sans référence' : h(expCat(e).label))}${e.currency !== 'EUR' && e.rateEUR ? ` · 1 ${h(e.currency)} = ${e.rateEUR.toFixed(4)} €` : ''}</div></div>
         <div class="t">${e.currency === 'EUR' ? h(fmtMoney(+e.cost, 'EUR')) : `${eur != null ? h(fmtMoney(eur, 'EUR')) : '<span style="color:var(--warn)">cours ?</span>'}<div class="s">${h(fmtMoney(+e.cost, e.currency))}</div>`}</div></div></li>`;
     }).join('')}</ul>
-      ${list.length ? '' : '<div class="empty">Aucun frais sur cette année fiscale.<br>Appuyez sur + pour ajouter un trajet.</div>'}</div>
+      ${list.length ? '' : '<div class="empty">Aucun frais ici sur cette année fiscale.<br>Appuyez sur + pour en ajouter un.</div>'}</div>
     <div class="small muted" style="margin:0 2px 70px">Cours de change : cours de référence du jour de l'opération (données ouvertes currency-api), enregistré avec chaque frais. Il peut être corrigé à la main dans le frais.</div>
     <button class="fab" id="expAdd" aria-label="Ajouter un frais">+</button>`;
   $('#eyPrev').onclick = () => { S.expYear--; render(); };
   $('#eyNext').onclick = () => { S.expYear++; render(); };
-  $('#expAdd').onclick = () => editExpense(null);
+  $$('[data-ecat]').forEach((el) => el.onclick = () => { S.expCat = el.dataset.ecat; render(); });
+  $('#expAdd').onclick = () => editExpense(null, flt ? { cat: flt } : null);
   $$('[data-exp]').forEach((el) => el.onclick = () => editExpense(el.dataset.exp));
-  $('#expExp').onclick = () => exportExpenses(list, y);
+  $('#expExp').onclick = () => exportExpenses(all, y);
+  $('#expPdf').onclick = () => printExpenses(all, y);
   if ($('#fxFill')) $('#fxFill').onclick = async () => {
     toast('Récupération des cours…', 6000);
     const r = await fillMissingRates(missing);
@@ -1324,23 +1359,37 @@ function viewExpenses(v) {
 function editExpense(id, preset) {
   const orig = id ? S.expenses.find((e) => e.id === id) : null;
   const last = S.expenses.slice().sort((a, b) => b.date.localeCompare(a.date))[0];
-  const e = orig ? { ...orig } : {
-    id: uid(), date: isoDate(new Date()), flightNo: '', dep: '', arr: '', ticket: '', cost: '',
-    currency: (last && last.currency) || S.settings.currency || 'EUR', note: '', ...(preset || {}),
+  const e = orig ? { cat: 'vol', ...orig } : {
+    id: uid(), cat: S.lastExpCat || 'vol', date: isoDate(new Date()), dateTo: '', flightNo: '', dep: '', arr: '', ticket: '', cost: '',
+    label: '', supplier: '', currency: (last && last.currency) || S.settings.currency || 'EUR', note: '', ...(preset || {}),
   };
-  openDlg(orig ? 'Frais de commuting' : 'Nouveau frais de commuting', `<div class="dlg-b">
-    <div class="grid2"><label class="f">Date<input type="date" id="eDate" value="${e.date}"></label>
-      <label class="f">N° de vol<input id="eNo" value="${h(e.flightNo)}" autocapitalize="characters"></label></div>
-    <div class="grid2"><label class="f">Départ<input id="eDep" value="${h(e.dep)}" autocapitalize="characters" maxlength="4"></label>
-      <label class="f">Arrivée<input id="eArr" value="${h(e.arr)}" autocapitalize="characters" maxlength="4"></label></div>
-    <label class="f">Référence du billet<input id="eTicket" value="${h(e.ticket)}" autocapitalize="characters"></label>
+  openDlg(orig ? 'Frais' : 'Nouveau frais', `<div class="dlg-b">
+    <label class="f">Catégorie<select id="eCat">${EXP_CATS.map((c) => `<option value="${c.id}" ${c.id === e.cat ? 'selected' : ''}>${c.icon} ${c.label}</option>`).join('')}</select></label>
+    <div class="grid2"><label class="f"><span id="eDateL">Date</span><input type="date" id="eDate" value="${e.date}"></label>
+      <label class="f" id="eToBox">Jusqu'au (facultatif)<input type="date" id="eDateTo" value="${e.dateTo || ''}"></label>
+      <label class="f" id="eNoBox">N° de vol<input id="eNo" value="${h(e.flightNo || '')}" autocapitalize="characters"></label></div>
+    <div id="eFlt"><div class="grid2"><label class="f">Départ<input id="eDep" value="${h(e.dep || '')}" autocapitalize="characters" maxlength="4"></label>
+      <label class="f">Arrivée<input id="eArr" value="${h(e.arr || '')}" autocapitalize="characters" maxlength="4"></label></div></div>
+    <div id="eGen"><label class="f">Libellé<input id="eLabel" value="${h(e.label || '')}" placeholder="ex. Loyer appartement Marrakech, Hôtel Gatwick…"></label>
+      <label class="f">Fournisseur / bailleur<input id="eSup" value="${h(e.supplier || '')}"></label></div>
+    <label class="f"><span id="eRefL">Référence du billet</span><input id="eTicket" value="${h(e.ticket || '')}"></label>
     <div class="grid2"><label class="f">Coût<input id="eCost" inputmode="decimal" placeholder="0,00" value="${e.cost === '' ? '' : String(e.cost).replace('.', ',')}"></label>
       <label class="f">Devise<select id="eCur">${CURRENCIES.map((c) => `<option ${c === e.currency ? 'selected' : ''}>${c}</option>`).join('')}</select></label></div>
     <div id="eFxBox"><label class="f"><span id="eFxLabel">Cours du jour</span><input id="eRate" inputmode="decimal" placeholder="récupéré automatiquement" value="${e.rateEUR ? String(+e.rateEUR.toFixed(6)).replace('.', ',') : ''}"></label>
       <div class="small muted" id="eFxInfo" style="margin:-4px 2px 8px"></div></div>
-    <label class="f">Note<input id="eNote" value="${h(e.note)}"></label>
+    <label class="f">Note<input id="eNote" value="${h(e.note || '')}"></label>
     ${orig ? '' : '<button class="btn block" id="eRet" type="button">↩ Enregistrer et saisir le retour</button>'}
   </div>`, `${orig ? '<button class="btn danger" id="eDel">Supprimer</button>' : ''}<button class="btn primary" id="eSave">Enregistrer</button>`);
+  const showCat = () => {
+    const c = $('#eCat').value, isVol = c === 'vol', stay = c === 'loyer' || c === 'hotel';
+    $('#eFlt').hidden = !isVol; $('#eNoBox').hidden = !isVol; $('#eGen').hidden = isVol;
+    $('#eToBox').hidden = !stay;
+    $('#eDateL').textContent = stay ? 'Du' : 'Date';
+    $('#eRefL').textContent = isVol ? 'Référence du billet' : 'Référence (facture, réservation…)';
+    if ($('#eRet')) $('#eRet').hidden = !isVol;
+  };
+  $('#eCat').onchange = showCat;
+  showCat();
   let rateSrc = e.rateSrc || '';
   const num = (s) => parseFloat(String(s).replace(',', '.'));
   const showFx = () => {
@@ -1373,9 +1422,12 @@ function editExpense(id, preset) {
   showFx();
   if (e.currency !== 'EUR' && !e.rateEUR) fetchRate();
   const read = () => {
+    const cat = $('#eCat').value, isVol = cat === 'vol', stay = cat === 'loyer' || cat === 'hotel';
     const x = {
-      ...e, date: $('#eDate').value, flightNo: $('#eNo').value.trim().toUpperCase(), dep: $('#eDep').value.trim().toUpperCase(),
-      arr: $('#eArr').value.trim().toUpperCase(), ticket: $('#eTicket').value.trim(),
+      ...e, cat, date: $('#eDate').value, dateTo: stay ? $('#eDateTo').value : '',
+      flightNo: isVol ? $('#eNo').value.trim().toUpperCase() : '', dep: isVol ? $('#eDep').value.trim().toUpperCase() : '',
+      arr: isVol ? $('#eArr').value.trim().toUpperCase() : '', label: isVol ? '' : $('#eLabel').value.trim(), supplier: isVol ? '' : $('#eSup').value.trim(),
+      ticket: $('#eTicket').value.trim(),
       cost: Math.round((num($('#eCost').value) || 0) * 100) / 100,
       currency: $('#eCur').value, note: $('#eNote').value.trim(),
     };
@@ -1385,11 +1437,15 @@ function editExpense(id, preset) {
     return x;
   };
   const save = async (x) => {
-    if (!x.date || !x.dep || !x.arr) { toast('Date, départ et arrivée requis'); return false; }
+    if (!x.date) { toast('Date requise'); return false; }
+    if (x.cat === 'vol' && (!x.dep || !x.arr)) { toast('Départ et arrivée requis'); return false; }
+    if (x.cat !== 'vol' && !x.label && !x.supplier) { toast('Indiquez un libellé'); return false; }
+    if (x.dateTo && x.dateTo < x.date) { toast('La date de fin est avant la date de début'); return false; }
     await db.put('expenses', x);
     const i = S.expenses.findIndex((z) => z.id === x.id);
     if (i >= 0) S.expenses[i] = x; else S.expenses.push(x);
     S.expYear = fyOf(x.date);
+    S.lastExpCat = x.cat;
     return true;
   };
   $('#eSave').onclick = async () => { if (await save(read())) { closeDlg(); toast('Frais enregistré'); render(); } };
@@ -1397,7 +1453,7 @@ function editExpense(id, preset) {
     const x = read();
     if (!(await save(x))) return;
     render();
-    editExpense(null, { date: x.date, dep: x.arr, arr: x.dep, ticket: x.ticket, currency: x.currency });
+    editExpense(null, { cat: 'vol', date: x.date, dep: x.arr, arr: x.dep, ticket: x.ticket, currency: x.currency });
     toast('Aller enregistré, saisissez le retour');
   };
   if (orig) $('#eDel').onclick = async () => {
@@ -1409,22 +1465,67 @@ function editExpense(id, preset) {
 }
 
 function exportExpenses(list, y) {
-  const sorted = list.slice().sort((a, b) => a.date.localeCompare(b.date));
-  const rows = [['Date', 'N° vol', 'Départ', 'Arrivée', 'Référence billet', 'Coût', 'Devise', 'Cours (1 devise = € )', 'Montant (€)', 'Source du cours', 'Note'],
-    ...sorted.map((e) => [fmtDate(e.date), e.flightNo, e.dep, e.arr, e.ticket, +e.cost || 0, e.currency, e.currency === 'EUR' ? 1 : e.rateEUR || '',
-      eurOf(e) ?? '', e.currency === 'EUR' ? '' : e.rateSrc === 'manuel' ? 'saisi' : e.rateEUR ? 'cours de référence du jour' : 'manquant', e.note])];
-  const total = sorted.reduce((s, e) => s + (eurOf(e) || 0), 0);
+  const sorted = list.slice().sort((a, b) => expCat(a).id === expCat(b).id ? a.date.localeCompare(b.date) : EXP_CATS.indexOf(expCat(a)) - EXP_CATS.indexOf(expCat(b)));
+  const rows = [['Catégorie', 'Date', 'Jusqu\'au', 'Libellé / trajet', 'N° vol', 'Fournisseur', 'Référence', 'Coût', 'Devise', 'Cours (1 devise = € )', 'Montant (€)', 'Source du cours', 'Note'],
+    ...sorted.map((e) => [expCat(e).label, fmtDate(e.date), e.dateTo ? fmtDate(e.dateTo) : '', expCat(e).id === 'vol' ? `${e.dep} → ${e.arr}` : e.label, e.flightNo || '', e.supplier || '', e.ticket || '',
+      +e.cost || 0, e.currency, e.currency === 'EUR' ? 1 : e.rateEUR || '',
+      eurOf(e) ?? '', e.currency === 'EUR' ? '' : e.rateSrc === 'manuel' ? 'saisi' : e.rateEUR ? 'cours de référence du jour' : 'manquant', e.note || ''])];
+  const T = expTotals(list);
   rows.push([]);
-  rows.push(['TOTAL (€)', '', '', '', '', '', '', '', Math.round(total * 100) / 100, '', '']);
-  const name = `frais-commuting-${fyLabel(y)}`;
+  for (const c of T.cats) if (c.n) rows.push(['Total ' + c.label, '', '', '', '', '', '', '', '', '', Math.round(c.eur * 100) / 100]);
+  for (const g of T.groups) if (g.n) rows.push(['TOTAL ' + g.g.toUpperCase(), '', '', '', '', '', '', '', '', '', Math.round(g.eur * 100) / 100]);
+  rows.push(['TOTAL GÉNÉRAL (€)', '', '', '', '', '', '', '', '', '', Math.round(T.total * 100) / 100]);
+  const name = `frais-reels-${fyLabel(y)}`;
   if (window.XLSX) {
     const ws = window.XLSX.utils.aoa_to_sheet(rows);
-    ws['!cols'] = [{ wch: 11 }, { wch: 9 }, { wch: 7 }, { wch: 7 }, { wch: 18 }, { wch: 10 }, { wch: 6 }, { wch: 12 }, { wch: 12 }, { wch: 24 }, { wch: 24 }];
+    ws['!cols'] = [{ wch: 26 }, { wch: 11 }, { wch: 11 }, { wch: 30 }, { wch: 9 }, { wch: 20 }, { wch: 18 }, { wch: 10 }, { wch: 6 }, { wch: 12 }, { wch: 12 }, { wch: 24 }, { wch: 24 }];
     const wb = window.XLSX.utils.book_new();
     window.XLSX.utils.book_append_sheet(wb, ws, 'Frais ' + fyLabel(y));
     const out = window.XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
     download(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name + '.xlsx');
   }
+}
+
+/** PDF (via the print dialog → "Enregistrer en PDF"): summary page then the details per category. */
+function printExpenses(list, y) {
+  if (!list.length) { toast('Aucun frais sur cette année fiscale'); return; }
+  const [from, to] = fyRange(y);
+  const T = expTotals(list);
+  const name = S.settings.selfName || '';
+  const eurS = (n) => h(fmtMoney(n, 'EUR'));
+  const missing = list.filter((e) => eurOf(e) == null).length;
+  const foreign = list.filter((e) => e.currency !== 'EUR');
+  let html = `<div class="pg pgx"><div class="xh"><div><div class="xt">Frais réels — année fiscale ${fyLabel(y)}</div>
+      <div>${name ? h(name) + ' · ' : ''}du ${fmtDate(from)} au ${fmtDate(to)}</div></div><div class="small">Édité le ${fmtDate(isoDate(new Date()))}</div></div>
+    <h3>Récapitulatif</h3>
+    <table class="xtab"><thead><tr><th>Poste</th><th class="n">Nombre</th><th class="n">Montant (€)</th></tr></thead><tbody>
+    ${T.groups.filter((g) => g.n).map((g) => `${T.cats.filter((c) => c.group === g.g && c.n).map((c) => `<tr><td style="padding-left:14pt">${c.label}</td><td class="n">${c.n}</td><td class="n">${eurS(c.eur)}</td></tr>`).join('')}
+      <tr class="sub"><td>Total ${g.g.toLowerCase()}</td><td class="n">${g.n}</td><td class="n">${eurS(g.eur)}</td></tr>`).join('')}
+    </tbody><tfoot><tr><td>TOTAL GÉNÉRAL</td><td class="n">${list.length}</td><td class="n">${eurS(T.total)}</td></tr></tfoot></table>
+    <div class="xnote">${foreign.length ? `${foreign.length} frais réglé(s) en devise étrangère, converti(s) en euros au cours de référence du jour de chaque opération (détail des cours dans les pages suivantes).` : 'Tous les frais ont été réglés en euros.'}
+    ${missing ? `<br><b>Attention : ${missing} montant(s) sans cours de change, non compté(s) dans les totaux.</b>` : ''}</div></div>`;
+  for (const g of T.groups.filter((x) => x.n)) {
+    html += `<div class="pg pgx"><div class="xh"><div><div class="xt">${g.g} — ${fyLabel(y)}</div><div>${name ? h(name) : ''}</div></div><div class="small">Total ${eurS(g.eur)}</div></div>`;
+    for (const c of T.cats.filter((x) => x.group === g.g && x.n)) {
+      const l = list.filter((e) => expCat(e).id === c.id).sort((a, b) => a.date.localeCompare(b.date));
+      const isVol = c.id === 'vol';
+      html += `<h3>${c.label}</h3><table class="xtab"><thead><tr><th>Date</th>${isVol ? '<th>Trajet</th><th>Vol</th>' : '<th>Libellé</th><th>Fournisseur</th>'}<th>Référence</th><th class="n">Montant payé</th><th class="n">Cours</th><th class="n">€</th></tr></thead><tbody>
+        ${l.map((e) => {
+          const eur = eurOf(e);
+          return `<tr><td>${fmtDate(e.date)}${e.dateTo && e.dateTo !== e.date ? '<br>→ ' + fmtDate(e.dateTo) : ''}</td>
+          ${isVol ? `<td>${h(e.dep)} → ${h(e.arr)}</td><td>${h(e.flightNo || '')}</td>` : `<td>${h(e.label || '')}${e.note ? `<div class="xs">${h(e.note)}</div>` : ''}</td><td>${h(e.supplier || '')}</td>`}
+          <td>${h(e.ticket || '')}${isVol && e.note ? `<div class="xs">${h(e.note)}</div>` : ''}</td>
+          <td class="n">${h(fmtMoney(+e.cost || 0, e.currency))}</td><td class="n">${e.currency === 'EUR' ? '' : e.rateEUR ? e.rateEUR.toFixed(4) + (e.rateSrc === 'manuel' ? '*' : '') : '—'}</td>
+          <td class="n">${eur != null ? eurS(eur) : '—'}</td></tr>`;
+        }).join('')}</tbody>
+        <tfoot><tr><td colspan="6">Total ${c.label.toLowerCase()} (${c.n})</td><td class="n">${eurS(c.eur)}</td></tr></tfoot></table>`;
+    }
+    html += '</div>';
+  }
+  html += '';
+  $('#print').innerHTML = html;
+  toast('Dans la fenêtre d\'impression, choisissez « Enregistrer au format PDF »', 5000);
+  setTimeout(() => window.print(), 300);
 }
 
 // ---------------------------------------------------------------- RECORDS
