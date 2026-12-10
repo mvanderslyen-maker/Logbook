@@ -23,3 +23,5 @@ const t = E.windTriangle(0, 100, 90, 20); near(t.wca, 11.5, 0.1, 'wca'); near(t.
 
 near(E.machFromTatSat(E.tatFromSat(-56.5, 0.78), -56.5), 0.78, 1e-9, 'M from TAT/SAT');
 console.log('efb ok');
+near(E.altimeterReset(1500, 1013.25, 1033), 2028, 2, 'reset 1013→1033');
+near(E.altimeterReset(E.altimeterReset(3000, 1013.25, 990), 990, 1013.25), 3000, 0.01, 'reset inverse');

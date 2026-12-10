@@ -139,3 +139,8 @@ export const pathAngle = (heightFt, distNm) => Math.atan(heightFt * FT / (distNm
 export const distanceFor = (heightFt, angleDeg) => heightFt * FT / Math.tan(angleDeg * RAD) / NM;
 /** Mach from TAT and SAT (°C): TAT/SAT = 1 + 0.2·k·M² (temperatures in kelvin). */
 export const machFromTatSat = (tatC, satC, k = 1) => Math.sqrt(Math.max(0, 5 / k * ((tatC + 273.15) / (satC + 273.15) - 1)));
+/** Altitude (ft, ISA) above the datum `toSet` for an altimeter reading taken with `fromSet` set (hPa). */
+export function altimeterReset(readingFt, fromSet, toSet) {
+  const p = qfeFromQnh(fromSet, readingFt);
+  return (T0 / L) * (1 - Math.pow(p / toSet, 1 / EXP)) / FT;
+}

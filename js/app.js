@@ -15,7 +15,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '44';
+export const APP_VERSION = '45';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -1159,6 +1159,12 @@ function viewEfb(v) {
         return resRows([['Altitude pression', fx(pa) + ' ft'], ['QFE', fx(EFB.qfeFromQnh(x.qnh, x.elev), 1) + ' hPa'], ['Température ISA', fx(isa, 1) + ' °C'],
           ['Écart ISA', (x.oat - isa >= 0 ? 'ISA +' : 'ISA ') + fx(x.oat - isa, 1)], ['Altitude densité', fx(EFB.densityAltitude(pa, x.oat)) + ' ft']]);
       }),
+      efbCard('alts', 'Lecture altimètre → autre calage', [['read', 'Lecture altimètre (ft)', 1500], ['from', 'Calage affiché (hPa)', 1013], ['to', 'QNH réel (hPa)', 1033]], (x) => {
+        const alt = EFB.altimeterReset(x.read, x.from === 1013 ? 1013.25 : x.from, x.to === 1013 ? 1013.25 : x.to);
+        const d = alt - x.read, dp = x.to - x.from;
+        return resRows([['Altitude au QNH (ISA)', fx(alt) + ' ft'], ['Écart', (d >= 0 ? '+' : '') + fx(d) + ' ft'],
+          ['Soit par hPa', dp ? fx(d / dp, 1) + ' ft/hPa' : '—'], ['Règle des 30 ft/hPa', fx(x.read + dp * 30) + ' ft']]);
+      }, 'Calcul exact en atmosphère standard. Les 30 ft/hPa sont une approximation (≈ 27 ft/hPa près du niveau de la mer, 30 vers 5 000 ft, 37 vers FL150). Température non prise en compte : utilisez la correction froide en dessous.'),
       efbCard('qfe', 'QFE → QNH', [['qfe', 'QFE (hPa)', 990], ['elev', 'Élévation (ft)', 500]], (x) =>
         resRows([['QNH', fx(EFB.qnhFromQfe(x.qfe, x.elev), 1) + ' hPa'], ['QNH (inHg)', fx(EFB.qnhFromQfe(x.qfe, x.elev) / EFB.INHG, 2)]])),
       efbCard('fl', 'Niveau de vol en ISA', [['fl', 'Niveau de vol (FL)', 350], ['oat', 'SAT réelle (°C, facultatif)', '']], (x) => {
