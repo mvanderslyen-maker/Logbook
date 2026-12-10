@@ -1,6 +1,7 @@
 // Carnet de vol — application (PWA, hors ligne, données stockées sur le téléphone).
 import { db, hooks, requestPersistence } from './db.js';
 import { loadAirportsText, airport } from './airports.js';
+import { sunElevation } from './sun.js';
 import { setFleet, fleetList, fleetLookup, typeInfo, canonType, prettyReg, TYPES } from './types.js';
 import { finalize, isPast, functionTimes, engineTimes, dedupKey } from './flight.js';
 import { parseLegacy, csvToRows } from './legacy.js';
@@ -13,7 +14,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '41';
+export const APP_VERSION = '42';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -56,7 +57,10 @@ async function boot() {
   setRateVersions(S.rateVersions);
   const extraFleet = await db.getMeta('fleetExtra', {});
   setFleet({ ...fleet, ...extraFleet });
+  if (!S.settings.themeV2) { if (!S.settings.theme || S.settings.theme === 'auto') S.settings.theme = 'time'; S.settings.themeV2 = 1; await saveSettings(); }
   applyTheme();
+  setInterval(applyTheme, 60000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) applyTheme(); });
   sortFlights();
   $$('#tabbar button').forEach((b) => b.addEventListener('click', () => go(b.dataset.tab)));
   go(location.hash.slice(1) || 'home');
@@ -72,9 +76,17 @@ async function boot() {
   setInterval(() => { if (S.tab === 'home') render(); }, 60000);
 }
 
+/** 'time' theme: dark between sunset and sunrise at the base airport (or 20:00-07:00 phone time if no base). */
+function isNightNow() {
+  const a = S.settings.base && airport(S.settings.base);
+  if (a && a.lat != null) return sunElevation(Date.now(), a.lat, a.lon) < -0.833;
+  const hr = new Date().getHours();
+  return hr >= 20 || hr < 7;
+}
 function applyTheme() {
   const t = S.settings.theme;
-  if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+  const eff = t === 'time' ? (isNightNow() ? 'dark' : 'light') : t;
+  if (eff === 'light' || eff === 'dark') document.documentElement.dataset.theme = eff;
   else delete document.documentElement.dataset.theme;
 }
 
@@ -1725,7 +1737,7 @@ function viewMore(v) {
     <div class="grid2"><label class="f">Base (IATA)<input id="sBase" value="${h(S.settings.base)}" maxlength="4" autocapitalize="characters"></label>
     <label class="f">Lignes par page EASA<input id="sLines" type="number" min="5" max="40" value="${S.settings.easaLines}"></label></div>
     <div class="grid2"><label class="f">Codes aéroports (carnet)<select id="sApt"><option ${S.settings.aptCode === 'IATA' ? 'selected' : ''}>IATA</option><option ${S.settings.aptCode === 'ICAO' ? 'selected' : ''}>ICAO</option></select></label>
-    <label class="f">Thème<select id="sTheme">${[['auto', 'Automatique'], ['light', 'Clair'], ['dark', 'Sombre']].map(([k, l]) => `<option value="${k}" ${S.settings.theme === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+    <label class="f">Thème<select id="sTheme">${[['time', 'Selon l\'heure (jour / nuit)'], ['auto', 'Comme le téléphone'], ['light', 'Clair'], ['dark', 'Sombre']].map(([k, l]) => `<option value="${k}" ${S.settings.theme === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
     <div class="grid2"><label class="f">Début de l'année fiscale (frais)<select id="sFy">${['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'].map((m, i) => `<option value="${i + 1}" ${+S.settings.fyStart === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
     <label class="f">Devise par défaut<select id="sCur">${CURRENCIES.map((c) => `<option ${c === S.settings.currency ? 'selected' : ''}>${c}</option>`).join('')}</select></label></div>
     <button class="btn" id="sSave">Enregistrer</button></div>
