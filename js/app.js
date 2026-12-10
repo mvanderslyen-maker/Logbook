@@ -15,7 +15,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '46';
+export const APP_VERSION = '47';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -1159,11 +1159,17 @@ function viewEfb(v) {
         return resRows([['Altitude pression', fx(pa) + ' ft'], ['QFE', fx(EFB.qfeFromQnh(x.qnh, x.elev), 1) + ' hPa'], ['Température ISA', fx(isa, 1) + ' °C'],
           ['Écart ISA', (x.oat - isa >= 0 ? 'ISA +' : 'ISA ') + fx(x.oat - isa, 1)], ['Altitude densité', fx(EFB.densityAltitude(pa, x.oat)) + ' ft']]);
       }),
-      efbCard('ta', 'Altitude vraie (lecture altimètre au QNH)', [['read', 'Lecture altimètre (ft)', 1500], ['qnh', 'QNH affiché (hPa)', 1013], ['oat', 'Température extérieure SAT (°C)', 15]], (x) => {
-        const r = EFB.trueAltitude(x.read, x.qnh, x.oat);
-        return `<div class="big" style="margin-top:6px">${fx(r.alt)} ft</div>` + resRows([['Correction de température', (r.corr >= 0 ? '+' : '') + fx(r.corr) + ' ft'],
-          ['Écart ISA à votre niveau', (r.dT >= 0 ? 'ISA +' : 'ISA ') + fx(r.dT, 1)], ['Altitude pression', fx(r.pa) + ' ft'], ['Règle des 4 % / 10 °C', fx(x.read * (1 + 0.004 * r.dT)) + ' ft']]);
-      }, 'Altitude vraie au-dessus du niveau de la mer, l\'altimètre étant calé au QNH. On suppose le même écart ISA (mesuré à votre niveau) sur toute la colonne d\'air jusqu\'à la mer. Par temps froid vous êtes plus bas que lu ; par temps chaud, plus haut.'),
+      efbCard('ta', 'Altitude vraie', [['read', 'Lecture altimètre (ft)', 1500], ['set', 'Calage affiché (hPa)', 1013], ['qnh', 'QNH réel (hPa)', 1033], ['oat', 'Température extérieure SAT (°C)', 15]], (x) => {
+        const std = (v) => (v === 1013 ? 1013.25 : v);
+        const zq = EFB.altimeterReset(x.read, std(x.set), std(x.qnh));
+        const r = EFB.trueAltitude(zq, std(x.qnh), x.oat);
+        const rows = [];
+        if (Math.abs(x.set - x.qnh) >= 0.5) rows.push(['Effet du calage (' + fx(x.set) + ' → ' + fx(x.qnh) + ')', (zq - x.read >= 0 ? '+' : '') + fx(zq - x.read) + ' ft  (= ' + fx(zq) + ' ft en ISA)']);
+        rows.push(['Effet de la température (ISA ' + (r.dT >= 0 ? '+' : '') + fx(r.dT, 1) + ')', (r.corr >= 0 ? '+' : '') + fx(r.corr) + ' ft']);
+        rows.push(['Altitude pression', fx(r.pa) + ' ft']);
+        rows.push(['Règles pratiques (30 ft/hPa, 4 %/10 °C)', fx((x.read + (x.qnh - x.set) * 30) * (1 + 0.004 * r.dT)) + ' ft']);
+        return `<div class="big" style="margin-top:6px">${fx(r.alt)} ft <span class="small muted">au-dessus de la mer</span></div>` + resRows(rows);
+      }, 'Calage affiché = ce qui est réglé sur l\'altimètre (1013 si calage standard, ou le QNH). Si vous êtes calé au bon QNH, mettez la même valeur dans les deux cases : seule la température corrige alors la lecture. On suppose le même écart ISA (mesuré à votre niveau) jusqu\'à la mer.'),
       efbCard('qfe', 'QFE → QNH', [['qfe', 'QFE (hPa)', 990], ['elev', 'Élévation (ft)', 500]], (x) =>
         resRows([['QNH', fx(EFB.qnhFromQfe(x.qfe, x.elev), 1) + ' hPa'], ['QNH (inHg)', fx(EFB.qnhFromQfe(x.qfe, x.elev) / EFB.INHG, 2)]])),
       efbCard('fl', 'Niveau de vol en ISA', [['fl', 'Niveau de vol (FL)', 350], ['oat', 'SAT réelle (°C, facultatif)', '']], (x) => {
