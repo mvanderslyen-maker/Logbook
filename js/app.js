@@ -13,7 +13,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '40';
+export const APP_VERSION = '41';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -944,7 +944,7 @@ function viewPayslip(v) {
       ${r.lines.map((l) => `<tr><td>${h(l.label)}<div class="small muted">${h(l.detail)}</div></td><td><b>${money(l.amount)}</b></td></tr>`).join('')}
       <tr><td><b>Salaire brut</b></td><td><b>${money(r.gross)}</b></td></tr>
       <tr><td>Net avant impôt (≈ ${prof.netRatio} % du brut)</td><td>${money(r.net)}</td></tr>
-      <tr><td>Prélèvement à la source (${prof.pasRate} %)</td><td>− ${money(r.pas)}</td></tr>
+      <tr><td>Prélèvement à la source <span style="white-space:nowrap"><input id="slipPas" inputmode="decimal" style="width:4.5em;padding:2px 6px;font:inherit" value="${h(String(prof.pasRate).replace('.', ','))}"> %</span></td><td>− ${money(r.pas)}</td></tr>
       <tr><td>Uniforme / SAYE / autres nets</td><td>${money(r.bottom)}</td></tr>
       <tr><td><b>Net payé estimé</b></td><td><b>${money(r.paid)}</b></td></tr>
     </table>
@@ -958,6 +958,11 @@ function viewPayslip(v) {
         <table class="t">${r.sectors.map((s) => `<tr><td>${fmtDateShort(s.f.date)} ${h(s.f.dep)}-${h(s.f.arr)}</td><td>${Math.round(s.nm)} NM</td><td>${s.band}</td><td>${money(s.amount)}</td></tr>`).join('')}</table></details>
     </div>`;
   $('#pmPrev').onclick = () => { S.payMonth = addMonths(pm, -1); render(); };
+  $('#slipPas').onchange = async (ev) => {
+    const x = parseFloat(String(ev.target.value).trim().replace(',', '.'));
+    S.settings.pasRate = isNaN(x) ? 0 : Math.max(0, Math.min(60, x));
+    await saveSettings(); toast(`Taux PAS enregistré : ${String(S.settings.pasRate).replace('.', ',')} %`); render();
+  };
   $('#pmNext').onclick = () => { S.payMonth = addMonths(pm, 1); render(); };
   $$('[data-x]').forEach((el) => el.onchange = async () => {
     S.payExtras = S.payExtras || {};
@@ -1787,13 +1792,15 @@ function viewMore(v) {
     await db.setMeta('prior', S.prior);
     toast('Heures antérieures enregistrées');
   };
-  $('#pPaySave').onclick = async () => {
+  const savePay = async (quiet) => {
     const num = (id) => { const x = String($(id).value).trim().replace(',', '.'); return x === '' ? '' : +x; };
     Object.assign(S.settings, { netRatio: num('#pNet') || 81, taxableRatio: num('#pTax') || 84.4, pasRate: num('#pPas') || 0, uniform: num('#pUni'),
       saye: num('#pSaye') || 0, loyaltyOverride: num('#pLoy'), basicOverride: num('#pBasic'), newCommand90: $('#p90').checked,
       nsForfait: num('#pNsF'), cpRefIncome: num('#pCpRef'), cpDiv: num('#pCpDiv') });
-    await saveSettings(); toast('Réglages paye enregistrés');
+    await saveSettings(); if (!quiet) toast('Réglages paye enregistrés');
   };
+  $('#pPaySave').onclick = () => savePay(false);
+  ['#pNet', '#pTax', '#pPas', '#pUni', '#pSaye', '#pLoy', '#pBasic', '#p90', '#pNsF', '#pCpRef', '#pCpDiv'].forEach((k) => { const el = $(k); if (el) el.onchange = () => savePay(true); });
   bindRatesCard();
   $('#bkJson').onclick = backupJson;
   $('#bkSnaps').onclick = showSnapshots;
