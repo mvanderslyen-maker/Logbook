@@ -144,3 +144,15 @@ export function altimeterReset(readingFt, fromSet, toSet) {
   const p = qfeFromQnh(fromSet, readingFt);
   return (T0 / L) * (1 - Math.pow(p / toSet, 1 / EXP)) / FT;
 }
+/**
+ * True altitude (ft above MSL) from an altimeter set to QNH, the QNH and the outside air temperature at the aircraft (°C).
+ * The ISA deviation measured at the aircraft is assumed constant down to sea level:
+ * z_true = z + ΔT/L · ln(T0 / (T0 − L·z)), L = 0.0019812 °C/ft.
+ */
+export function trueAltitude(readingFt, qnh, oatC) {
+  const pa = pressureAltitude(qfeFromQnh(qnh, readingFt));
+  const dT = oatC - isaTemp(pa);
+  const Lf = L * FT;
+  const corr = dT / Lf * Math.log(T0 / (T0 - Lf * readingFt));
+  return { pa, dT, corr, alt: readingFt + corr };
+}
