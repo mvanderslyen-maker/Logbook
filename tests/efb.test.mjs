@@ -20,4 +20,6 @@ near(E.rodFor(140, 3), 743, 3, 'ROD 3°');
 near(E.coldTempCorrection(1000, -20, 0), 140, 3, 'cold temp');
 const w = E.windComponents(90, 120, 20); near(w.head, 17.3, 0.1, 'head'); near(w.cross, 10, 0.1, 'cross');
 const t = E.windTriangle(0, 100, 90, 20); near(t.wca, 11.5, 0.1, 'wca'); near(t.gs, 98, 0.1, 'gs');
+
+near(E.machFromTatSat(E.tatFromSat(-56.5, 0.78), -56.5), 0.78, 1e-9, 'M from TAT/SAT');
 console.log('efb ok');

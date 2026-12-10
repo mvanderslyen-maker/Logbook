@@ -137,3 +137,5 @@ export const rodFor = (gs, angleDeg) => gs * NM / FT / 60 * Math.tan(angleDeg * 
 export const pathAngle = (heightFt, distNm) => Math.atan(heightFt * FT / (distNm * NM)) / RAD;
 /** Distance (NM) to lose a height (ft) on a path angle (deg). */
 export const distanceFor = (heightFt, angleDeg) => heightFt * FT / Math.tan(angleDeg * RAD) / NM;
+/** Mach from TAT and SAT (°C): TAT/SAT = 1 + 0.2·k·M² (temperatures in kelvin). */
+export const machFromTatSat = (tatC, satC, k = 1) => Math.sqrt(Math.max(0, 5 / k * ((tatC + 273.15) / (satC + 273.15) - 1)));

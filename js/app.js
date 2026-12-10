@@ -15,7 +15,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '43';
+export const APP_VERSION = '44';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -189,6 +189,7 @@ function viewHome(v) {
       ${fls.length ? `<div class="scrollx" style="margin-top:8px"><table class="t"><tr><th>Vol</th><th>Départ LT / UTC</th><th>Arrivée LT / UTC</th></tr>${fls.map((f) => `<tr><td>${h(f.flightNo)} ${h(f.dep)}→${h(f.arr)}</td><td><b>${lt(f.off, tzName(f.dep))}</b> / ${isoClock(new Date(f.off))}</td><td><b>${lt(f.on, tzName(f.arr))}</b> / ${isoClock(new Date(f.on))}</td></tr>`).join('')}</table></div>` : ''}
       ${d.end ? `<div class="small muted" style="margin-top:6px">Fin de service prévue ${lt(d.end)} LT · ${isoClock(new Date(d.end))} UTC</div>` : ''}
       ${d.code === 'FLT' ? fdpHtml(d) : ''}
+      ${d.code === 'FLT' ? '<button class="btn block" data-wx style="margin-top:8px">🌦 Météo et NOTAM de ce duty</button>' : ''}
     </div>`;
   };
   let dutyHtml = '';
@@ -253,6 +254,7 @@ function viewHome(v) {
   v.innerHTML = backupBannerHtml() + (S.settings.rank ? '' : profileCardHtml()) + dutyHtml + todoHtml + winHtml + ftlHtml + recHtml + totHtml + (S.settings.rank ? profileCardHtml() : '');
   bindProfileCard();
   if ($('#bkNow')) $('#bkNow').onclick = shareBackup;
+  $$('[data-wx]').forEach((b) => b.onclick = () => { S.toolsSub = 'wx'; try { localStorage.setItem('toolsSub', 'wx'); } catch (e) { /* */ } go('ftl'); });
   $$('#winSeg button').forEach((b) => b.onclick = async () => {
     S.settings.window = b.dataset.w === 'custom' ? 'custom' : +b.dataset.w;
     await saveSettings(); render();
@@ -992,13 +994,99 @@ function viewPayslip(v) {
 
 // ---------------------------------------------------------------- TOOLS: FTL + EFB
 function viewTools(v) {
-  if (S.toolsSub == null) { try { S.toolsSub = localStorage.getItem('toolsSub'); } catch (e) { /* */ } }
+  if (S.toolsSub == null) { try { S.toolsSub = localStorage.getItem('toolsSub'); S.wxIds = localStorage.getItem('wxIds') || ''; } catch (e) { /* */ } }
   const sub = S.tab === 'efb' ? 'efb' : (S.toolsSub || 'ftl');
   S.toolsSub = sub;
   try { localStorage.setItem('toolsSub', sub); } catch (e) { /* */ }
-  v.innerHTML = `<div class="seg" style="margin-bottom:12px"><button data-ts="ftl" class="${sub === 'ftl' ? 'on' : ''}">⏱ FTL / discrétion</button><button data-ts="efb" class="${sub === 'efb' ? 'on' : ''}">🧮 EFB calculs</button></div><div id="tv"></div>`;
+  v.innerHTML = `<div class="seg" style="margin-bottom:12px"><button data-ts="ftl" class="${sub === 'ftl' ? 'on' : ''}">⏱ FTL</button><button data-ts="efb" class="${sub === 'efb' ? 'on' : ''}">🧮 EFB</button><button data-ts="wx" class="${sub === 'wx' ? 'on' : ''}">🌦 Météo / NOTAM</button></div><div id="tv"></div>`;
   $$('[data-ts]').forEach((b) => b.onclick = () => { S.toolsSub = b.dataset.ts; S.tab = 'ftl'; history.replaceState(null, '', '#ftl'); render(); });
-  (sub === 'efb' ? viewEfb : viewFtl)($('#tv'));
+  ({ efb: viewEfb, wx: viewWx }[sub] || viewFtl)($('#tv'));
+}
+
+
+// ---------------------------------------------------------------- WEATHER / NOTAM for the next duty
+const WX_API = 'https://aviationweather.gov/api/data';
+const icaoOf = (c) => { c = String(c || '').trim().toUpperCase(); if (c.length === 4) return c; const a = airport(c); return a && a.icao ? a.icao : c; };
+/** Airports of the current / next flight duty, in order (dep of each leg, then last arrival). */
+function wxDutyAirports() {
+  const t = now();
+  const d = S.duties.filter((x) => x.code === 'FLT' && x.start && (x.end || x.start + 14 * 3600000) > t).sort((a, b) => a.start - b.start)[0];
+  if (!d) return { d: null, list: [] };
+  let legs = (d.legs || []).map((l) => [l.dep, l.arr]);
+  if (!legs.length) legs = S.flights.filter((f) => f.off >= d.start - 3 * 3600000 && f.off <= (d.end || d.start + 14 * 3600000)).sort((a, b) => a.off - b.off).map((f) => [f.dep, f.arr]);
+  const list = [];
+  for (const [a, b] of legs) for (const x of [a, b]) if (x && !list.includes(x)) list.push(x);
+  return { d, list };
+}
+function wxCache() { try { return JSON.parse(localStorage.getItem('wxCache') || '{}'); } catch (e) { return {}; } }
+function wxCacheSave(c) { try { localStorage.setItem('wxCache', JSON.stringify(c)); } catch (e) { /* full / private */ } }
+async function wxFetch(icaos) {
+  const ids = icaos.join(',');
+  const get = async (u) => { const r = await fetch(u, { cache: 'no-store' }); if (!r.ok) throw new Error('HTTP ' + r.status); const tx = await r.text(); return tx.trim() ? JSON.parse(tx) : []; };
+  const [metars, tafs] = await Promise.all([
+    get(`${WX_API}/metar?ids=${ids}&format=json&hours=3`),
+    get(`${WX_API}/taf?ids=${ids}&format=json`),
+  ]);
+  const out = {};
+  for (const i of icaos) {
+    const ms = metars.filter((m) => m.icaoId === i).sort((a, b) => (b.obsTime || 0) - (a.obsTime || 0));
+    const tf = tafs.filter((x) => x.icaoId === i).sort((a, b) => String(b.issueTime).localeCompare(String(a.issueTime)))[0];
+    out[i] = { metar: ms[0] || null, prev: ms.slice(1, 3).map((m) => m.rawOb), taf: tf ? tf.rawTAF : null, name: (ms[0] && ms[0].name) || (tf && tf.name) || '' };
+  }
+  return out;
+}
+const CAT_COL = { VFR: 'var(--ok)', MVFR: '#3b82f6', IFR: 'var(--danger)', LIFR: '#c026d3' };
+function wxMetarHtml(m) {
+  if (!m) return '<div class="muted small">Pas de METAR récent.</div>';
+  const age = m.obsTime ? Math.round((Date.now() / 1000 - m.obsTime) / 60) : null;
+  const wind = m.wdir == null ? '' : `${m.wdir === 'VRB' ? 'VRB' : String(m.wdir).padStart(3, '0') + '°'} / ${m.wspd ?? 0} kt${m.wgst ? ' rafales ' + m.wgst : ''}`;
+  const clouds = (m.clouds || []).map((c) => c.cover + (c.base != null ? String(Math.round(c.base / 100)).padStart(3, '0') : '')).join(' ');
+  const facts = [wind && '💨 ' + wind, m.visib != null && '👁 ' + (m.visib === '10+' || m.visib === '6+' ? '≥ 10 km' : m.visib + ' SM'), clouds && '☁ ' + clouds,
+    m.temp != null && `🌡 ${m.temp}/${m.dewp ?? '—'} °C`, m.altim != null && `QNH ${Math.round(m.altim)}`].filter(Boolean);
+  return `<div class="small" style="margin-bottom:4px">${m.fltCat ? `<span class="badge" style="background:${CAT_COL[m.fltCat] || 'var(--chip)'};color:#fff">${m.fltCat}</span> ` : ''}${age != null ? `<span class="muted">il y a ${age < 120 ? age + ' min' : fmtHM(age)}</span>` : ''}</div>
+    <div class="pre" style="max-height:none;white-space:pre-wrap">${h(m.rawOb)}</div>
+    <div class="small" style="margin-top:4px">${facts.map(h).join(' · ')}</div>`;
+}
+const tafFmt = (t) => h(t).replace(/\s+(FM\d{6}|BECMG|TEMPO|PROB\d{2}(?:\s+TEMPO)?)/g, '\n  $1');
+const notamUrl = (icaos) => `https://www.notams.faa.gov/dinsQueryWeb/queryRetrievalMapAction.do?reportType=Raw&retrieveLocId=${icaos.join('+')}&actionType=notamRetrievalbyICAOs&submit=View+NOTAMs`;
+
+function viewWx(v) {
+  const { d, list } = wxDutyAirports();
+  if (S.wxIds == null) S.wxIds = '';
+  const extra = S.wxIds.split(/[\s,;]+/).filter(Boolean);
+  const icaos = [...new Set([...list.map(icaoOf), ...extra.map(icaoOf)])].filter((x) => /^[A-Z0-9]{4}$/.test(x));
+  const cache = wxCache();
+  const tz = (S.settings.base && tzName(S.settings.base)) || undefined;
+  v.innerHTML = `<div class="card"><h2>${d ? 'Duty du ' + h(fmtDay(d.start, tz)) : 'Aucun vol à venir'}</h2>
+      ${d ? `<div class="small">Report ${fmtLocal(d.start, tz)} LT · ${isoClock(new Date(d.start))} UTC · ${list.map((x) => `<b>${h(x)}</b>`).join(' → ')}</div>` : '<div class="small muted">Importez votre roster, ou tapez des terrains ci-dessous.</div>'}
+      <label class="f" style="margin-top:8px">Autres terrains (dégagements…), OACI ou IATA<input id="wxIds" autocapitalize="characters" placeholder="ex. GMMN LFML" value="${h(S.wxIds)}"></label>
+      <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn primary" id="wxGo">↻ Actualiser METAR / TAF</button>
+        <a class="btn" href="${notamUrl(icaos)}" target="_blank" rel="noopener">📋 NOTAM (FAA)</a></div>
+      <div class="small muted" id="wxState" style="margin-top:6px">${cache._t ? 'Dernière mise à jour : ' + new Date(cache._t).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : ''}</div></div>
+    ${icaos.map((i) => {
+      const a = airport(i), c = cache[i];
+      return `<div class="card"><div class="spread"><h2 style="margin:0">${h(i)}${a && a.iata ? ' · ' + h(a.iata) : ''}</h2>
+          <a class="small" href="https://www.notams.faa.gov/dinsQueryWeb/queryRetrievalMapAction.do?reportType=Raw&retrieveLocId=${i}&actionType=notamRetrievalbyICAOs&submit=View+NOTAMs" target="_blank" rel="noopener">NOTAM ›</a></div>
+        ${c && c.name ? `<div class="small muted">${h(c.name)}</div>` : ''}
+        <div style="margin-top:8px"><b class="small">METAR</b>${c ? wxMetarHtml(c.metar) : '<div class="muted small">Appuyez sur Actualiser.</div>'}
+          ${c && c.prev && c.prev.length ? `<details class="small"><summary>METAR précédents</summary><div class="pre" style="max-height:none">${c.prev.map(h).join('\n')}</div></details>` : ''}</div>
+        <div style="margin-top:8px"><b class="small">TAF</b>${c ? (c.taf ? `<div class="pre" style="max-height:none">${tafFmt(c.taf)}</div>` : '<div class="muted small">Pas de TAF.</div>') : ''}</div></div>`;
+    }).join('')}
+    <div class="small muted" style="margin:0 2px 20px">Source METAR / TAF : aviationweather.gov (NOAA), données gardées pour consultation hors ligne. Les NOTAM s'ouvrent sur le site FAA (couverture mondiale). Information complémentaire : le dossier de vol de la compagnie fait foi.</div>`;
+  $('#wxIds').onchange = (e) => { S.wxIds = e.target.value.toUpperCase(); try { localStorage.setItem('wxIds', S.wxIds); } catch (x) { /* */ } render(); };
+  $('#wxGo').onclick = async () => {
+    if (!icaos.length) { toast('Aucun terrain'); return; }
+    $('#wxState').textContent = 'Téléchargement…';
+    try {
+      const r = await wxFetch(icaos);
+      wxCacheSave({ ...wxCache(), ...r, _t: Date.now() });
+      render();
+    } catch (err) {
+      $('#wxState').innerHTML = `Météo indisponible (${h(err.message)}). Pas de réseau ? <a href="https://aviationweather.gov/data/metar/?ids=${icaos.join('+')}&taf=1" target="_blank" rel="noopener">Ouvrir sur aviationweather.gov</a>`;
+    }
+  };
+  // fetch automatically when the data is older than 15 min and we are online
+  if (icaos.length && navigator.onLine && (!cache._t || Date.now() - cache._t > 15 * 60000 || icaos.some((i) => !cache[i])) && !S.wxAuto) { S.wxAuto = 1; setTimeout(() => { S.wxAuto = 0; $('#wxGo') && $('#wxGo').click(); }, 50); }
 }
 
 const EFB_SECS = [['conv', 'Conversions'], ['alt', 'Altimétrie'], ['spd', 'Vitesses / Mach'], ['wind', 'Vent'], ['desc', 'Descente'], ['fuel', 'Carburant']];
@@ -1099,8 +1187,14 @@ function viewEfb(v) {
         const pa = x.fl * 100, sat = x.sat ?? EFB.isaTemp(pa);
         return resRows([['Mach', fx(EFB.machFromTas(x.tas, sat), 3)], ['CAS', fx(EFB.casFromTas(x.tas, pa, sat)) + ' kt']]);
       }),
-      efbCard('tat', 'TAT ↔ SAT', [['tat', 'TAT (°C)', -30], ['m', 'Mach', 0.78]], (x) =>
-        resRows([['SAT', fx(EFB.satFromTat(x.tat, x.m), 1) + ' °C']]), 'Facteur de récupération pris égal à 1.'),
+      efbCard('tat', 'TAT ↔ SAT ↔ Mach', [['tat', 'TAT (°C)', -30], ['sat', 'SAT (°C, vide = calculée)', ''], ['m', 'Mach (vide = calculé)', 0.78]], (x) => {
+        if (x.tat != null && x.sat != null) {
+          const m = EFB.machFromTatSat(x.tat, x.sat);
+          return resRows([['Mach', fx(m, 3)], ['TAS', fx(EFB.tasFromMach(m, x.sat)) + ' kt']]);
+        }
+        const sat = EFB.satFromTat(x.tat, x.m);
+        return resRows([['SAT', fx(sat, 1) + ' °C'], ['TAS', fx(EFB.tasFromMach(x.m, sat)) + ' kt']]);
+      }, 'TAT / SAT = 1 + 0,2 × M² (températures en kelvin), soit M = √(5 × (TAT / SAT − 1)) et SAT = TAT / (1 + 0,2 M²). Avec TAT et SAT remplies, le Mach est calculé ; sinon la SAT à partir de TAT et Mach. Facteur de récupération pris égal à 1.'),
       efbCard('xover', 'Altitude de transition CAS / Mach (crossover)', [['cas', 'CAS (kt)', 300], ['m', 'Mach', 0.78]], (x) => {
         const a = EFB.crossoverAltitude(x.cas, x.m);
         return resRows([['Crossover', fx(a) + ' ft (FL' + String(Math.round(a / 100)).padStart(3, '0') + ')']]);
