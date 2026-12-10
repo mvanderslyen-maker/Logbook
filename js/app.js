@@ -15,7 +15,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '48';
+export const APP_VERSION = '49';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -1020,9 +1020,50 @@ function wxDutyAirports() {
 }
 function wxCache() { try { return JSON.parse(localStorage.getItem('wxCache') || '{}'); } catch (e) { return {}; } }
 function wxCacheSave(c) { try { localStorage.setItem('wxCache', JSON.stringify(c)); } catch (e) { /* full / private */ } }
+// aviationweather.gov does not allow direct reads from a web page (CORS): try it directly, then through public relays.
+// Only the airport codes go through the relay.
+const WX_ROUTES = [
+  ['direct', (u) => u],
+  ['corsproxy.io', (u) => 'https://corsproxy.io/?url=' + encodeURIComponent(u)],
+  ['allorigins', (u) => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u)],
+  ['codetabs', (u) => 'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent(u)],
+];
+async function wxGetJson(u) {
+  let best = null;
+  try { best = localStorage.getItem('wxRoute'); } catch (e) { /* */ }
+  const routes = [...WX_ROUTES].sort((a, b) => (b[0] === best) - (a[0] === best));
+  let last;
+  for (const [name, f] of routes) {
+    try {
+      const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 9000);
+      const r = await fetch(f(u), { cache: 'no-store', signal: ctl.signal });
+      clearTimeout(tm);
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const tx = (await r.text()).trim();
+      const j = tx ? JSON.parse(tx) : [];
+      if (!Array.isArray(j)) throw new Error('réponse inattendue');
+      try { localStorage.setItem('wxRoute', name); } catch (e) { /* */ }
+      S.wxRoute = name;
+      return j;
+    } catch (e) { last = e; }
+  }
+  throw last || new Error('indisponible');
+}
+/** CheckWX (free personal API key, allows web apps): raw METAR / TAF only. */
+async function wxFetchCheckWx(icaos, key) {
+  const get = async (k) => { const r = await fetch(`https://api.checkwx.com/${k}/${icaos.join(',')}`, { headers: { 'X-API-Key': key } }); if (!r.ok) throw new Error('CheckWX HTTP ' + r.status); return (await r.json()).data || []; };
+  const [ms, ts] = await Promise.all([get('metar'), get('taf')]);
+  const pick = (arr, i) => arr.find((x) => new RegExp('(^|\\s)' + i + '\\s').test(String(x).slice(0, 20)));
+  const out = {};
+  for (const i of icaos) { const m = pick(ms, i); out[i] = { metar: m ? { rawOb: m } : null, prev: [], taf: pick(ts, i) || null, name: '' }; }
+  S.wxRoute = 'CheckWX';
+  return out;
+}
 async function wxFetch(icaos) {
   const ids = icaos.join(',');
-  const get = async (u) => { const r = await fetch(u, { cache: 'no-store' }); if (!r.ok) throw new Error('HTTP ' + r.status); const tx = await r.text(); return tx.trim() ? JSON.parse(tx) : []; };
+  const key = (S.settings.checkwxKey || '').trim();
+  if (key) { try { return await wxFetchCheckWx(icaos, key); } catch (e) { /* fall back to NOAA */ } }
+  const get = wxGetJson;
   const [metars, tafs] = await Promise.all([
     get(`${WX_API}/metar?ids=${ids}&format=json&hours=3`),
     get(`${WX_API}/taf?ids=${ids}&format=json`),
@@ -1062,7 +1103,10 @@ function viewWx(v) {
       <label class="f" style="margin-top:8px">Autres terrains (dégagements…), OACI ou IATA<input id="wxIds" autocapitalize="characters" placeholder="ex. GMMN LFML" value="${h(S.wxIds)}"></label>
       <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn primary" id="wxGo">↻ Actualiser METAR / TAF</button>
         <a class="btn" href="${notamUrl(icaos)}" target="_blank" rel="noopener">📋 NOTAM (FAA)</a></div>
-      <div class="small muted" id="wxState" style="margin-top:6px">${cache._t ? 'Dernière mise à jour : ' + new Date(cache._t).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : ''}</div></div>
+      <div class="small muted" id="wxState" style="margin-top:6px">${cache._t ? 'Dernière mise à jour : ' + new Date(cache._t).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) + (cache._r ? ' · via ' + h(cache._r) : '') : ''}</div>
+      <details class="small" style="margin-top:6px"><summary>Clé CheckWX (facultatif, plus fiable)</summary>
+        <div class="muted" style="margin:4px 0">Si la météo ne se charge pas, créez un compte gratuit sur checkwx.com (API › clé personnelle) et collez la clé ici. Elle reste dans votre téléphone.</div>
+        <input id="wxKey" autocomplete="off" spellcheck="false" placeholder="clé API CheckWX" value="${h(S.settings.checkwxKey || '')}"></details></div>
     ${icaos.map((i) => {
       const a = airport(i), c = cache[i];
       return `<div class="card"><div class="spread"><h2 style="margin:0">${h(i)}${a && a.iata ? ' · ' + h(a.iata) : ''}</h2>
@@ -1073,16 +1117,17 @@ function viewWx(v) {
         <div style="margin-top:8px"><b class="small">TAF</b>${c ? (c.taf ? `<div class="pre" style="max-height:none">${tafFmt(c.taf)}</div>` : '<div class="muted small">Pas de TAF.</div>') : ''}</div></div>`;
     }).join('')}
     <div class="small muted" style="margin:0 2px 20px">Source METAR / TAF : aviationweather.gov (NOAA), données gardées pour consultation hors ligne. Les NOTAM s'ouvrent sur le site FAA (couverture mondiale). Information complémentaire : le dossier de vol de la compagnie fait foi.</div>`;
+  $('#wxKey').onchange = async (e) => { S.settings.checkwxKey = e.target.value.trim(); await saveSettings(); toast('Clé enregistrée'); $('#wxGo').click(); };
   $('#wxIds').onchange = (e) => { S.wxIds = e.target.value.toUpperCase(); try { localStorage.setItem('wxIds', S.wxIds); } catch (x) { /* */ } render(); };
   $('#wxGo').onclick = async () => {
     if (!icaos.length) { toast('Aucun terrain'); return; }
     $('#wxState').textContent = 'Téléchargement…';
     try {
       const r = await wxFetch(icaos);
-      wxCacheSave({ ...wxCache(), ...r, _t: Date.now() });
+      wxCacheSave({ ...wxCache(), ...r, _t: Date.now(), _r: S.wxRoute || '' });
       render();
     } catch (err) {
-      $('#wxState').innerHTML = `Météo indisponible (${h(err.message)}). Pas de réseau ? <a href="https://aviationweather.gov/data/metar/?ids=${icaos.join('+')}&taf=1" target="_blank" rel="noopener">Ouvrir sur aviationweather.gov</a>`;
+      $('#wxState').innerHTML = `Météo indisponible (${h(err.message)}). Pas de réseau, ou relais bloqués : essayez une clé CheckWX ci-dessous, ou <a href="https://aviationweather.gov/data/metar/?ids=${icaos.join('+')}&taf=1" target="_blank" rel="noopener">Ouvrir sur aviationweather.gov</a>`;
     }
   };
   // fetch automatically when the data is older than 15 min and we are online
