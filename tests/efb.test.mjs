@@ -23,7 +23,8 @@ const t = E.windTriangle(0, 100, 90, 20); near(t.wca, 11.5, 0.1, 'wca'); near(t.
 
 near(E.machFromTatSat(E.tatFromSat(-56.5, 0.78), -56.5), 0.78, 1e-9, 'M from TAT/SAT');
 console.log('efb ok');
-near(E.altimeterReset(1500, 1013.25, 1033), 2028, 2, 'reset 1013→1033');
+near(E.altimeterReset(1500, 1013.25, 1033), 2036, 3, 'reset 1013→1033');
+near(E.altimeterReset(15000, 1013.25, 1033) - 15000, E.altimeterReset(0, 1013.25, 1033), 1e-9, 'constant shift');
 near(E.altimeterReset(E.altimeterReset(3000, 1013.25, 990), 990, 1013.25), 3000, 0.01, 'reset inverse');
-{ const r = E.trueAltitude(1500, 1033, -10); near(r.corr, -121, 3, 'true alt cold'); near(r.pa, 972, 5, 'PA'); }
+{ const r = E.trueAltitude(1500, 1033, -10); near(r.corr, -121, 3, 'true alt cold'); near(r.pa, 964, 5, 'PA'); }
 { const r = E.trueAltitude(5000, 1013.25, E.isaTemp(5000)); near(r.corr, 0, 0.01, 'true alt ISA'); }

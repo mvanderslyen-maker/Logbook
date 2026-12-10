@@ -15,7 +15,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '47';
+export const APP_VERSION = '48';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -1089,7 +1089,7 @@ function viewWx(v) {
   if (icaos.length && navigator.onLine && (!cache._t || Date.now() - cache._t > 15 * 60000 || icaos.some((i) => !cache[i])) && !S.wxAuto) { S.wxAuto = 1; setTimeout(() => { S.wxAuto = 0; $('#wxGo') && $('#wxGo').click(); }, 50); }
 }
 
-const EFB_SECS = [['conv', 'Conversions'], ['alt', 'Altimétrie'], ['spd', 'Vitesses / Mach'], ['wind', 'Vent'], ['desc', 'Descente'], ['fuel', 'Carburant']];
+const EFB_SECS = [['conv', 'Conversions'], ['alt', 'Altimétrie'], ['tab', 'Tables'], ['spd', 'Vitesses / Mach'], ['wind', 'Vent'], ['desc', 'Descente'], ['fuel', 'Carburant']];
 function efbStore() {
   if (!S.efbIn) { try { S.efbIn = JSON.parse(localStorage.getItem('efbIn') || '{}'); } catch (e) { S.efbIn = {}; } }
   return S.efbIn;
@@ -1149,6 +1149,37 @@ function viewEfb(v) {
     fill(base.u, base.v);
     $$('[data-u]').forEach((el) => el.oninput = () => { st['conv.' + cat] = { u: el.dataset.u, v: el.value }; efbSave(); fill(el.dataset.u, el.value); });
     $('#convCat').onchange = (e) => { S.efbCat = e.target.value; render(); };
+    efbHeadBind();
+    return;
+  }
+  if (sec === 'tab') {
+    const st = efbStore();
+    const g = (k, d) => { const n = efbNum(st['tab.' + k]); return n == null ? d : n; };
+    const elev = g('elev', 0), lvl = g('lvl', 3000);
+    const devs = [-30, -20, -10, 0, 10, 20, 30];
+    const heights = [200, 300, 500, 700, 1000, 1500, 2000, 3000, 4000, 5000];
+    const temps = [30, 20, 10, 0, -10, -20, -30, -40, -50];
+    const qnhs = [1050, 1045, 1040, 1035, 1030, 1025, 1020, 1015, 1010, 1005, 1000, 995, 990, 985, 980, 975, 970, 965, 960];
+    const sg = (n) => { n = Math.round(n) || 0; return (n > 0 ? '+' : '') + fx(n); };
+    const tbl = (head, rows) => `<div class="scrollx"><table class="t efbt"><tr>${head.map((x) => `<th>${x}</th>`).join('')}</tr>${rows.map((r) => `<tr>${r.map((c, i) => i ? `<td>${c}</td>` : `<th>${c}</th>`).join('')}</tr>`).join('')}</table></div>`;
+    const isaAero = EFB.isaTemp(elev);
+    body = `<div class="card"><h2>Correction de température (ft à ajouter)</h2>
+      <label class="f">Élévation du terrain (ft)<input inputmode="decimal" data-t="elev" value="${h(String(st['tab.elev'] ?? 0))}"></label>
+      <div class="small muted" style="margin-bottom:6px">Lignes : température au terrain. Colonnes : hauteur au-dessus du terrain (altitude publiée − élévation). Formule OACI PANS-OPS. ISA au terrain : ${fx(isaAero, 1)} °C.</div>
+      ${tbl(['T° terrain', ...heights.map((x) => fx(x))], temps.map((tt) => [`${tt > 0 ? '+' : ''}${tt} °C`, ...heights.map((hh) => { const c = EFB.tempCorrection(hh, tt, elev); return `<span style="color:${c > 0.5 ? 'var(--danger)' : c < -0.5 ? 'var(--ok)' : 'inherit'}">${sg(Math.round(c / 10) * 10)}</span>`; })]))}
+      <div class="small muted" style="margin-top:6px">Rouge (+) : plus froid qu'ISA, vous êtes plus bas que l'altimètre : ajoutez la valeur aux altitudes minimales. Vert (−) : plus chaud qu'ISA, vous êtes plus haut (ne rien retrancher des minimums). Arrondi à 10 ft.</div></div>
+    <div class="card"><h2>Passage 1013 → QNH et température (Δh)</h2>
+      <label class="f">Lecture altimètre calé 1013 (ft)<input inputmode="decimal" data-t="lvl" value="${h(String(st['tab.lvl'] ?? 3000))}"></label>
+      <div class="small muted" style="margin-bottom:6px">Lignes : QNH. Colonnes : écart ISA (SAT à ce niveau entre parenthèses). Valeur : altitude vraie au-dessus de la mer − lecture à 1013. La colonne ISA 0 est le simple changement de calage (identique à tous les niveaux).</div>
+      ${tbl(['QNH', ...devs.map((d) => `ISA ${d > 0 ? '+' : ''}${d}<div class="small muted">(${fx(EFB.isaTemp(lvl) + d)} °C)</div>`)], qnhs.map((q) => [String(q), ...devs.map((d) => {
+        const zq = EFB.altimeterReset(lvl, 1013.25, q);
+        const r = EFB.trueAltitude(zq, q, EFB.isaTemp(lvl) + d);
+        const dv = Math.round((r.alt - lvl) / 10) * 10;
+        return `<span style="color:${dv < 0 ? 'var(--danger)' : 'inherit'}">${sg(dv)}</span>`;
+      })]))}
+      <div class="small muted" style="margin-top:6px">+ : vous êtes plus haut que la lecture à 1013. Rouge (−) : plus bas que lu, attention au relief. Arrondi à 10 ft. Pour 1 500 ft lus à 1013 avec QNH 1033 en ISA : ${sg(Math.round((EFB.altimeterReset(1500, 1013.25, 1033) - 1500) / 10) * 10)} ft.</div></div>`;
+    v.innerHTML = efbHead(sec) + body;
+    $$('[data-t]').forEach((el) => el.onchange = () => { st['tab.' + el.dataset.t] = el.value; efbSave(); render(); });
     efbHeadBind();
     return;
   }

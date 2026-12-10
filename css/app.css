@@ -178,3 +178,6 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
   #print .xs { font-size: 8pt; color: #444; }
   #print .xnote { margin-top: 14pt; font-size: 9pt; color: #333; }
 }
+
+.efbt th, .efbt td { text-align: right; padding: 4px 6px; font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 13px; }
+.efbt tr > th:first-child { text-align: left; position: sticky; left: 0; background: var(--card); }

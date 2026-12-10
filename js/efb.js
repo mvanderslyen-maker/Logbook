@@ -141,8 +141,8 @@ export const distanceFor = (heightFt, angleDeg) => heightFt * FT / Math.tan(angl
 export const machFromTatSat = (tatC, satC, k = 1) => Math.sqrt(Math.max(0, 5 / k * ((tatC + 273.15) / (satC + 273.15) - 1)));
 /** Altitude (ft, ISA) above the datum `toSet` for an altimeter reading taken with `fromSet` set (hPa). */
 export function altimeterReset(readingFt, fromSet, toSet) {
-  const p = qfeFromQnh(fromSet, readingFt);
-  return (T0 / L) * (1 - Math.pow(p / toSet, 1 / EXP)) / FT;
+  // an altimeter shifts its whole scale by a fixed height when the setting changes: reading = PA(p) − PA(setting)
+  return readingFt + pressureAltitude(fromSet) - pressureAltitude(toSet);
 }
 /**
  * True altitude (ft above MSL) from an altimeter set to QNH, the QNH and the outside air temperature at the aircraft (°C).
@@ -150,9 +150,14 @@ export function altimeterReset(readingFt, fromSet, toSet) {
  * z_true = z + ΔT/L · ln(T0 / (T0 − L·z)), L = 0.0019812 °C/ft.
  */
 export function trueAltitude(readingFt, qnh, oatC) {
-  const pa = pressureAltitude(qfeFromQnh(qnh, readingFt));
+  const pa = readingFt + pressureAltitude(qnh);
   const dT = oatC - isaTemp(pa);
   const Lf = L * FT;
   const corr = dT / Lf * Math.log(T0 / (T0 - Lf * readingFt));
   return { pa, dT, corr, alt: readingFt + corr };
+}
+/** ICAO PANS-OPS temperature correction (ft, + = add to the published altitude) for a height above the aerodrome, cold or warm. */
+export function tempCorrection(heightFt, aeroTempC, aeroElevFt) {
+  const t0 = aeroTempC + 0.00198 * aeroElevFt;
+  return heightFt * ((15 - t0) / (273 + t0 - 0.5 * 0.00198 * (heightFt + aeroElevFt)));
 }
