@@ -2,6 +2,7 @@
 import { db, hooks, requestPersistence } from './db.js';
 import { loadAirportsText, airport } from './airports.js';
 import { sunElevation } from './sun.js';
+import * as EFB from './efb.js';
 import { setFleet, fleetList, fleetLookup, typeInfo, canonType, prettyReg, TYPES } from './types.js';
 import { finalize, isPast, functionTimes, engineTimes, dedupKey } from './flight.js';
 import { parseLegacy, csvToRows } from './legacy.js';
@@ -14,7 +15,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '42';
+export const APP_VERSION = '43';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -117,7 +118,7 @@ function go(tab) {
 function render() {
   const v = $('#view');
   $('#topActions').innerHTML = '';
-  ({ home: viewHome, flights: viewFlights, easa: viewEasa, stats: viewStats, more: viewMore, expenses: viewPay, pay: viewPay, ftl: viewFtl }[S.tab] || viewHome)(v);
+  ({ home: viewHome, flights: viewFlights, easa: viewEasa, stats: viewStats, more: viewMore, expenses: viewPay, pay: viewPay, ftl: viewTools, efb: viewTools }[S.tab] || viewHome)(v);
 }
 
 const now = () => Date.now();
@@ -988,6 +989,175 @@ function viewPayslip(v) {
 }
 
 // ---------------------------------------------------------------- FTL / DISCRETION
+
+// ---------------------------------------------------------------- TOOLS: FTL + EFB
+function viewTools(v) {
+  if (S.toolsSub == null) { try { S.toolsSub = localStorage.getItem('toolsSub'); } catch (e) { /* */ } }
+  const sub = S.tab === 'efb' ? 'efb' : (S.toolsSub || 'ftl');
+  S.toolsSub = sub;
+  try { localStorage.setItem('toolsSub', sub); } catch (e) { /* */ }
+  v.innerHTML = `<div class="seg" style="margin-bottom:12px"><button data-ts="ftl" class="${sub === 'ftl' ? 'on' : ''}">⏱ FTL / discrétion</button><button data-ts="efb" class="${sub === 'efb' ? 'on' : ''}">🧮 EFB calculs</button></div><div id="tv"></div>`;
+  $$('[data-ts]').forEach((b) => b.onclick = () => { S.toolsSub = b.dataset.ts; S.tab = 'ftl'; history.replaceState(null, '', '#ftl'); render(); });
+  (sub === 'efb' ? viewEfb : viewFtl)($('#tv'));
+}
+
+const EFB_SECS = [['conv', 'Conversions'], ['alt', 'Altimétrie'], ['spd', 'Vitesses / Mach'], ['wind', 'Vent'], ['desc', 'Descente'], ['fuel', 'Carburant']];
+function efbStore() {
+  if (!S.efbIn) { try { S.efbIn = JSON.parse(localStorage.getItem('efbIn') || '{}'); } catch (e) { S.efbIn = {}; } }
+  return S.efbIn;
+}
+function efbSave() { try { localStorage.setItem('efbIn', JSON.stringify(S.efbIn)); } catch (e) { /* private mode */ } }
+const efbNum = (x) => { const n = parseFloat(String(x ?? '').trim().replace(',', '.')); return isNaN(n) ? null : n; };
+const fx = (n, d = 0) => n == null || !isFinite(n) ? '—' : n.toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d });
+
+/** A calculator card: fields [[key, label, default, placeholder]], calc(values) → html of results. */
+function efbCard(id, title, fields, calc, note) {
+  const st = efbStore();
+  return { id, calc, fields, html: `<div class="card" data-efb="${id}"><h2>${title}</h2>
+    <div class="grid2">${fields.map(([k, l, def]) => `<label class="f">${l}<input inputmode="decimal" data-k="${id}.${k}" value="${h(String(st[id + '.' + k] ?? def))}"></label>`).join('')}</div>
+    <div class="efbr" id="r-${id}"></div>${note ? `<div class="small muted" style="margin-top:6px">${note}</div>` : ''}</div>` };
+}
+function efbBind(cards) {
+  const st = efbStore();
+  const run = (c) => {
+    const val = {};
+    for (const [k, , def] of c.fields) val[k] = efbNum(st[c.id + '.' + k] ?? def);
+    let out;
+    try { out = c.calc(val); } catch (e) { out = '<span class="muted">Valeurs incomplètes</span>'; }
+    $('#r-' + c.id).innerHTML = out;
+  };
+  cards.forEach(run);
+  $$('[data-k]').forEach((el) => el.oninput = () => {
+    st[el.dataset.k] = el.value; efbSave();
+    const c = cards.find((x) => x.id === el.dataset.k.split('.')[0]);
+    if (c) run(c);
+  });
+}
+const resRows = (rows) => `<table class="t" style="margin-top:4px">${rows.map(([l, v]) => `<tr><td>${l}</td><td><b>${v}</b></td></tr>`).join('')}</table>`;
+
+function viewEfb(v) {
+  if (S.efbSec == null) { try { S.efbSec = localStorage.getItem('efbSec'); } catch (e) { /* */ } }
+  const sec = S.efbSec || 'conv';
+  try { localStorage.setItem('efbSec', sec); } catch (e) { /* */ }
+  let body = '', cards = [];
+  if (sec === 'conv') {
+    const cat = S.efbCat || 'masse';
+    const st = efbStore();
+    const U = EFB.UNITS[cat];
+    const base = st['conv.' + cat] || { u: U.units[0][0], v: '1' };
+    body = `<div class="card"><label class="f">Grandeur<select id="convCat">${Object.entries(EFB.UNITS).map(([k, x]) => `<option value="${k}" ${k === cat ? 'selected' : ''}>${x.label}</option>`).join('')}</select></label>
+      ${U.units.map(([u, l]) => `<label class="f">${l}${l === u || l.startsWith('°') ? '' : ` (${u})`}<input inputmode="decimal" data-u="${u}"></label>`).join('')}
+      <div class="small muted">Tapez une valeur dans n'importe quelle case : les autres se convertissent.</div></div>`;
+    v.innerHTML = efbHead(sec) + body;
+    const fill = (from, val) => {
+      const n = efbNum(val);
+      $$('[data-u]').forEach((el) => {
+        if (el.dataset.u === from) return;
+        const r = EFB.convert(cat, n, from, el.dataset.u);
+        el.value = n == null ? '' : String(+r.toPrecision(Math.abs(r) >= 1e5 ? 8 : 6)).replace('.', ',');
+      });
+    };
+    $(`[data-u="${base.u}"]`).value = base.v;
+    fill(base.u, base.v);
+    $$('[data-u]').forEach((el) => el.oninput = () => { st['conv.' + cat] = { u: el.dataset.u, v: el.value }; efbSave(); fill(el.dataset.u, el.value); });
+    $('#convCat').onchange = (e) => { S.efbCat = e.target.value; render(); };
+    efbHeadBind();
+    return;
+  }
+  if (sec === 'alt') {
+    cards = [
+      efbCard('pa', 'Altitude pression / densité', [['elev', 'Altitude / élévation (ft)', 0], ['qnh', 'QNH (hPa)', 1013], ['oat', 'Température (°C)', 15]], (x) => {
+        const pa = EFB.paFromQnh(x.elev, x.qnh), isa = EFB.isaTemp(pa);
+        return resRows([['Altitude pression', fx(pa) + ' ft'], ['QFE', fx(EFB.qfeFromQnh(x.qnh, x.elev), 1) + ' hPa'], ['Température ISA', fx(isa, 1) + ' °C'],
+          ['Écart ISA', (x.oat - isa >= 0 ? 'ISA +' : 'ISA ') + fx(x.oat - isa, 1)], ['Altitude densité', fx(EFB.densityAltitude(pa, x.oat)) + ' ft']]);
+      }),
+      efbCard('qfe', 'QFE → QNH', [['qfe', 'QFE (hPa)', 990], ['elev', 'Élévation (ft)', 500]], (x) =>
+        resRows([['QNH', fx(EFB.qnhFromQfe(x.qfe, x.elev), 1) + ' hPa'], ['QNH (inHg)', fx(EFB.qnhFromQfe(x.qfe, x.elev) / EFB.INHG, 2)]])),
+      efbCard('fl', 'Niveau de vol en ISA', [['fl', 'Niveau de vol (FL)', 350], ['oat', 'SAT réelle (°C, facultatif)', '']], (x) => {
+        const pa = x.fl * 100, isa = EFB.isaTemp(pa);
+        const rows = [['Altitude pression', fx(pa) + ' ft · ' + fx(pa * EFB.FT) + ' m'], ['Pression statique', fx(EFB.isaPressure(pa), 1) + ' hPa'], ['Température ISA', fx(isa, 1) + ' °C']];
+        if (x.oat != null) rows.push(['Écart ISA', (x.oat - isa >= 0 ? 'ISA +' : 'ISA ') + fx(x.oat - isa, 1)]);
+        return resRows(rows);
+      }),
+      efbCard('cold', 'Correction de température froide (OACI)', [['elev', 'Élévation terrain (ft)', 0], ['t', 'Température terrain (°C)', -10], ['alt', 'Altitude publiée (ft)', 3000]], (x) => {
+        const hgt = Math.max(0, x.alt - x.elev), c = EFB.coldTempCorrection(hgt, x.t, x.elev);
+        return resRows([['Hauteur au-dessus du terrain', fx(hgt) + ' ft'], ['Correction', '+ ' + fx(c) + ' ft'], ['Altitude corrigée', fx(x.alt + c) + ' ft (arrondir au-dessus)']]);
+      }, 'Formule PANS-OPS (Doc 8168). Appliquez la procédure de l\'exploitant (OM-A / OM-B) pour le seuil de température et l\'arrondi.'),
+    ];
+  }
+  if (sec === 'spd') {
+    cards = [
+      efbCard('cas', 'CAS → TAS / Mach', [['cas', 'CAS (kt)', 250], ['fl', 'Niveau (FL)', 100], ['sat', 'SAT (°C, vide = ISA)', '']], (x) => {
+        const pa = x.fl * 100, sat = x.sat ?? EFB.isaTemp(pa), m = EFB.machFromCas(x.cas, pa);
+        return resRows([['Mach', fx(m, 3)], ['TAS', fx(EFB.tasFromMach(m, sat)) + ' kt'], ['EAS', fx(EFB.easFromCas(x.cas, pa)) + ' kt'], ['TAT', fx(EFB.tatFromSat(sat, m), 1) + ' °C']]);
+      }),
+      efbCard('mach', 'Mach → TAS / CAS', [['m', 'Mach', 0.78], ['fl', 'Niveau (FL)', 370], ['sat', 'SAT (°C, vide = ISA)', '']], (x) => {
+        const pa = x.fl * 100, sat = x.sat ?? EFB.isaTemp(pa);
+        return resRows([['TAS', fx(EFB.tasFromMach(x.m, sat)) + ' kt'], ['CAS', fx(EFB.casFromMach(x.m, pa)) + ' kt'], ['Vitesse du son', fx(EFB.soundSpeed(sat)) + ' kt'], ['TAT', fx(EFB.tatFromSat(sat, x.m), 1) + ' °C']]);
+      }),
+      efbCard('tas', 'TAS → Mach / CAS', [['tas', 'TAS (kt)', 450], ['fl', 'Niveau (FL)', 350], ['sat', 'SAT (°C, vide = ISA)', '']], (x) => {
+        const pa = x.fl * 100, sat = x.sat ?? EFB.isaTemp(pa);
+        return resRows([['Mach', fx(EFB.machFromTas(x.tas, sat), 3)], ['CAS', fx(EFB.casFromTas(x.tas, pa, sat)) + ' kt']]);
+      }),
+      efbCard('tat', 'TAT ↔ SAT', [['tat', 'TAT (°C)', -30], ['m', 'Mach', 0.78]], (x) =>
+        resRows([['SAT', fx(EFB.satFromTat(x.tat, x.m), 1) + ' °C']]), 'Facteur de récupération pris égal à 1.'),
+      efbCard('xover', 'Altitude de transition CAS / Mach (crossover)', [['cas', 'CAS (kt)', 300], ['m', 'Mach', 0.78]], (x) => {
+        const a = EFB.crossoverAltitude(x.cas, x.m);
+        return resRows([['Crossover', fx(a) + ' ft (FL' + String(Math.round(a / 100)).padStart(3, '0') + ')']]);
+      }),
+    ];
+  }
+  if (sec === 'wind') {
+    cards = [
+      efbCard('rw', 'Composantes de vent piste', [['rwy', 'QFU / cap piste (°)', 270], ['dir', 'Vent de (°)', 300], ['spd', 'Vitesse vent (kt)', 20], ['gust', 'Rafales (kt, facultatif)', '']], (x) => {
+        const c = EFB.windComponents(x.rwy, x.dir, x.spd);
+        const rows = [[c.head >= 0 ? 'Vent de face' : 'Vent arrière', fx(Math.abs(c.head)) + ' kt'], ['Vent traversier', fx(Math.abs(c.cross)) + ' kt ' + (c.cross >= 0 ? 'de la droite' : 'de la gauche')]];
+        if (x.gust) { const g = EFB.windComponents(x.rwy, x.dir, x.gust); rows.push(['Traversier en rafale', fx(Math.abs(g.cross)) + ' kt']); rows.push([g.head >= 0 ? 'Face en rafale' : 'Arrière en rafale', fx(Math.abs(g.head)) + ' kt']); }
+        return resRows(rows);
+      }, 'Le QFU à utiliser est le cap magnétique de la piste si le vent est donné magnétique (ATIS / tour), vrai si METAR / TAF.'),
+      efbCard('tri', 'Triangle des vitesses', [['crs', 'Route (°)', 0], ['tas', 'TAS (kt)', 450], ['dir', 'Vent de (°)', 270], ['spd', 'Vitesse vent (kt)', 80]], (x) => {
+        const r = EFB.windTriangle(x.crs, x.tas, x.dir, x.spd);
+        return resRows([['Cap à tenir', fx(r.hdg) + '°'], ['Dérive', fx(Math.abs(r.wca), 1) + '° ' + (r.wca >= 0 ? 'à droite' : 'à gauche')], ['Vitesse sol', fx(r.gs) + ' kt']]);
+      }),
+    ];
+  }
+  if (sec === 'desc') {
+    cards = [
+      efbCard('rod', 'Taux de descente', [['gs', 'Vitesse sol (kt)', 140], ['ang', 'Pente (°)', 3]], (x) =>
+        resRows([['Vz', fx(EFB.rodFor(x.gs, x.ang)) + ' ft/min'], ['Pente', fx(Math.tan(x.ang * Math.PI / 180) * 100, 1) + ' %'], ['Par NM', fx(EFB.rodFor(60, x.ang)) + ' ft/NM']])),
+      efbCard('tod', 'Début de descente', [['from', 'Altitude actuelle (ft)', 37000], ['to', 'Altitude visée (ft)', 3000], ['ang', 'Pente (°)', 3], ['gs', 'Vitesse sol moyenne (kt)', 300]], (x) => {
+        const hgt = x.from - x.to, d = EFB.distanceFor(hgt, x.ang);
+        return resRows([['Distance', fx(d) + ' NM'], ['Règle des 3', fx(hgt / 1000 * 3) + ' NM'], ['Durée', fmtHM(Math.round(d / x.gs * 60))], ['Vz moyenne', fx(EFB.rodFor(x.gs, x.ang)) + ' ft/min']]);
+      }),
+      efbCard('path', 'Pente requise', [['hgt', 'Hauteur à perdre (ft)', 10000], ['dist', 'Distance (NM)', 30], ['gs', 'Vitesse sol (kt)', 250]], (x) => {
+        const a = EFB.pathAngle(x.hgt, x.dist);
+        return resRows([['Pente', fx(a, 2) + '°'], ['Vz nécessaire', fx(EFB.rodFor(x.gs, a)) + ' ft/min']]);
+      }),
+      efbCard('tsd', 'Temps, vitesse, distance', [['dist', 'Distance (NM)', 100], ['gs', 'Vitesse sol (kt)', 420]], (x) =>
+        resRows([['Temps', fmtHM(Math.round(x.dist / x.gs * 60))], ['NM / min', fx(x.gs / 60, 2)]])),
+    ];
+  }
+  if (sec === 'fuel') {
+    cards = [
+      efbCard('upl', 'Contrôle d\'avitaillement', [['req', 'Carburant au départ (kg)', 8000], ['rem', 'Restant avant plein (kg)', 2500], ['dens', 'Densité (kg/L)', 0.8], ['upl', 'Avitaillé (L, facultatif)', '']], (x) => {
+        const need = x.req - x.rem, l = need / x.dens;
+        const rows = [['À avitailler', fx(need) + ' kg'], ['Soit', fx(l) + ' L · ' + fx(l / EFB.USG) + ' USG']];
+        if (x.upl) { const kg = x.upl * x.dens, diff = (kg - need) / need * 100; rows.push(['Avitaillé', fx(kg) + ' kg']); rows.push(['Écart', (diff >= 0 ? '+' : '') + fx(diff, 1) + ' %']); }
+        return resRows(rows);
+      }, 'Comparez l\'écart à la tolérance de l\'OM-B / FCOM.'),
+      efbCard('dens', 'Masse ↔ volume', [['kg', 'Masse (kg)', 1000], ['dens', 'Densité (kg/L)', 0.8]], (x) =>
+        resRows([['Volume', fx(x.kg / x.dens) + ' L'], ['', fx(x.kg / x.dens / EFB.USG) + ' USG · ' + fx(x.kg / x.dens / EFB.IMPG) + ' IG'], ['Masse', fx(x.kg / EFB.LB) + ' lb']])),
+    ];
+  }
+  v.innerHTML = efbHead(sec) + cards.map((c) => c.html).join('') + '<div class="small muted" style="margin:0 2px 20px">Atmosphère standard OACI. Outil d\'aide : en opération, les documents et le FMS / EFB de la compagnie font foi.</div>';
+  efbHeadBind();
+  efbBind(cards);
+}
+function efbHead(sec) {
+  return `<div class="seg" style="margin-bottom:10px">${EFB_SECS.map(([k, l]) => `<button data-es="${k}" class="${sec === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+}
+function efbHeadBind() { $$('[data-es]').forEach((b) => b.onclick = () => { S.efbSec = b.dataset.es; render(); }); }
+
 function viewFtl(v) {
   const t = now();
   const flt = S.duties.filter((d) => d.code === 'FLT' && d.start).sort((a, b) => a.start - b.start);
