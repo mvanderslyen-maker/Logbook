@@ -17,7 +17,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '57';
+export const APP_VERSION = '58';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -964,7 +964,7 @@ function viewMonthLog(v) {
   const year = ym.slice(0, 4);
   const sncBody = L.snc.map((x, i) => `<tr><td style="text-align:left;white-space:nowrap"><b>${fmtDateShort(x.date)}</b></td>
     <td style="text-align:left">${h(x.reason || '')}<div class="small muted">reçu le ${x.received ? new Date(x.received).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : '?'}</div></td>
-    <td><select data-snc="${h(x.date)}"><option value="accept"${x.decision === 'accept' ? ' selected' : ''}>Accepté</option><option value="refuse"${x.decision !== 'accept' ? ' selected' : ''}>Refusé</option></select></td></tr>`).join('');
+    <td><select data-snc="${h(x.date)}"><option value="accept"${x.decision === 'accept' ? ' selected' : ''}>Accepté</option><option value="refuse"${x.decision !== 'accept' ? ' selected' : ''}>Refusé</option><option value="none">Pas un SNC (retirer)</option></select></td></tr>`).join('');
   const secBody = L.sectors.map((s) => `<tr><td style="text-align:left;white-space:nowrap">${fmtDateShort(s.f.date)}</td><td style="text-align:left">${h(s.f.flightNo || '')} ${h(s.f.dep)}-${h(s.f.arr)}${s.f.planned ? ' <span class="badge p">prévu</span>' : ''}</td><td>${s.bd || '?'}</td><td>${money(s.amount)}</td></tr>`).join('');
   const wflyBody = L.wfly.map((x) => `<tr><td style="text-align:left;white-space:nowrap">${fmtDateShort(x.date)}</td><td style="text-align:left">${h(x.what || '')}<div class="small muted">${x.source === 'changement' ? 'WFLY remplacé par une activité' + (x.detected ? ', vu le ' + new Date(x.detected).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : '') : 'jour WFLY avec activité au roster'}</div></td><td>${money(L.wido.WFLY || 0)}</td></tr>`).join('');
   const wBody = (list, amt) => list.map((x) => `<tr><td style="text-align:left;white-space:nowrap">${fmtDateShort(x.date)}</td><td style="text-align:left">duty du ${fmtDateShort(x.dutyDate)} terminé à ${x.endLocal} (heure locale base)</td><td>${money(amt || 0)}</td></tr>`).join('');
@@ -987,9 +987,16 @@ function viewMonthLog(v) {
   $$('[data-snc]').forEach((el) => el.onchange = async () => {
     const x = S.sncLog[el.dataset.snc];
     if (!x) return;
+    const d = S.duties.find((y) => y.id === x.date);
+    if (el.value === 'none') {
+      if (!confirm(`Retirer le SNC du ${fmtDateShort(x.date)} du journal ?`)) { render(); return; }
+      delete S.sncLog[x.date];
+      await db.setMeta('sncLog', S.sncLog);
+      if (d) { d.snc = false; await db.put('duties', d); }
+      toast('SNC retiré du journal'); render(); return;
+    }
     x.decision = el.value;
     await db.setMeta('sncLog', S.sncLog);
-    const d = S.duties.find((y) => y.id === x.date);
     if (d) { d.snc = x.decision === 'accept'; await db.put('duties', d); }
     toast(x.decision === 'accept' ? 'SNC accepté' : 'SNC refusé');
     render();
@@ -2179,7 +2186,7 @@ function sncBoxHtml(dc, T, fromPc) {
     <div class="small">${rows.map(({ c, i, v }) => `<div style="padding:6px 0;border-bottom:1px solid var(--line)">
       <b>${fmtDateShort(c.date)}</b> ${v.snc ? '<span class="badge p">SNC</span>' : v.offDay ? '<span class="badge">WIDO / WFLY</span>' : '<span class="badge">pas un SNC</span>'}<br>
       <span class="muted">${h(c.before)} → ${h(c.after)}</span><br>${h(v.reason)}
-      ${v.snc ? `<div class="row" style="margin-top:4px"><label class="check" style="padding:4px 8px"><input type="radio" name="snc${i}" value="accept"> Accepté (prime ${fmtMoney(versionFor(c.date.slice(0, 7)).snc, 'EUR')})</label><label class="check" style="padding:4px 8px"><input type="radio" name="snc${i}" value="refuse" checked> Refusé</label></div>` : ''}</div>`).join('')}</div>
+      ${v.snc ? `<div class="row" style="margin-top:4px"><label class="check" style="padding:4px 8px"><input type="radio" name="snc${i}" value="accept"> Accepté (prime ${fmtMoney(versionFor(c.date.slice(0, 7)).snc, 'EUR')})</label><label class="check" style="padding:4px 8px"><input type="radio" name="snc${i}" value="refuse" checked> Refusé</label><label class="check" style="padding:4px 8px"><input type="radio" name="snc${i}" value="none"> Pas un SNC</label></div>` : ''}</div>`).join('')}</div>
     <div class="small muted" style="margin-top:6px">Fenêtre SNC : 72 h avant le début du duty (heures UTC). Un SNC n'est compté accepté (payé) que si vous cochez « Accepté » ; sinon il compte comme refusé. Modifiable ensuite dans Paye › Journal du mois. Refus utilisés en ${year} : <b>${used}/12</b>.${any ? ' Si vous refusez un SNC, réimportez ensuite le roster corrigé par crewing.' : ''} Changement reçu en jour off ou en congé : pas d'obligation de l'accepter. Une perturbation massive dans les 12 h avant le duty suspend le droit de refus.</div></div>`;
 }
 
@@ -2667,6 +2674,7 @@ async function importRosterFiles(files, opts = {}) {
       const v = sncVerdict(c, sncT);
       if (!v.snc) return;
       const dec = (document.querySelector(`input[name="snc${i}"]:checked`) || {}).value || 'refuse';
+      if (dec === 'none') { delete S.sncLog[c.date]; return; }
       S.sncLog[c.date] = { date: c.date, decision: dec, reason: v.reason, received: new Date(sncT).toISOString() };
       if (dec === 'accept') c.d.snc = true;
     });
