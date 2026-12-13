@@ -15,7 +15,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '51';
+export const APP_VERSION = '52';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -122,6 +122,7 @@ function render() {
   const v = $('#view');
   $('#topActions').innerHTML = '';
   ({ home: viewHome, flights: viewFlights, easa: viewEasa, stats: viewStats, more: viewMore, expenses: viewPay, pay: viewPay, ftl: viewTools, efb: viewTools }[S.tab] || viewHome)(v);
+  if (S.tab === 'home' || !S.tab) showSyncAlert();
 }
 
 const now = () => Date.now();
@@ -2355,34 +2356,71 @@ function analyzeRoster(r) {
 // ---------------------------------------------------------------- AUTO SYNC (home computer → encrypted secret gist → app)
 // Envelope (file carnet-roster.json in the gist): {v:1, ts, alg:'AES-GCM', iv: b64(12 bytes), ct: b64(ciphertext+tag)}
 // Plaintext: {v:1, source, fetchedAt, files:[{name, type, b64}]}. Key: 32 random bytes, base64.
+// The computer also keeps an encrypted health report in carnet-status.json (same envelope):
+// {v:1, kind:'status', at, ok, msg, tokenExpires} — updated at every fetch attempt.
 const b64ToBytes = (b) => Uint8Array.from(atob(String(b).replace(/-/g, '+').replace(/_/g, '/').replace(/\s/g, '')), (c) => c.charCodeAt(0));
+const SYNC_SILENT_MS = 36 * 3600000; // the computer fetches at least 4 times a day
+const fmtDT = (ms) => new Date(ms).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
+async function syncDecrypt(key, env) {
+  const k = await crypto.subtle.importKey('raw', b64ToBytes(key), 'AES-GCM', false, ['decrypt']);
+  let plain;
+  try { plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64ToBytes(env.iv) }, k, b64ToBytes(env.ct)); } catch (e) { throw new Error('clé incorrecte'); }
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+/** Problem with the home computer worth showing on the home screen ('' if all is well). */
+function syncAlert() {
+  if (!S.settings.syncGist || !S.settings.syncKey || !S.syncState) return '';
+  const pc = S.syncState.pc;
+  if (!pc || !pc.at) return '';
+  const t = Date.now(), out = [];
+  if (t - pc.at > SYNC_SILENT_MS) out.push(`Aucune nouvelle de l'ordinateur depuis le ${fmtDT(pc.at)} : PC éteint, hors ligne, ou jeton GitHub expiré ?`);
+  else if (!pc.ok) out.push(`Ordinateur : ${pc.msg || 'dernier relevé en échec'}.`);
+  if (pc.tokenExpires && pc.tokenExpires - t < 14 * DAY) {
+    out.push(pc.tokenExpires <= t
+      ? 'Le jeton GitHub de l\'ordinateur a expiré : créez-en un nouveau, puis lancez « renouveler-jeton-github » sur le PC.'
+      : `Le jeton GitHub de l'ordinateur expire le ${new Date(pc.tokenExpires).toLocaleDateString('fr-FR')} : créez-en un nouveau, puis lancez « renouveler-jeton-github » sur le PC.`);
+  }
+  return out.join(' ');
+}
+function showSyncAlert() {
+  const old = $('#syncAlert');
+  if (old) old.remove();
+  const msg = syncAlert();
+  const v = $('#view');
+  if (msg && v && (S.tab === 'home' || !S.tab)) v.insertAdjacentHTML('afterbegin', `<div class="warnbox" id="syncAlert" style="margin-bottom:12px">⚠ <b>Synchro eCrew</b> — ${h(msg)}</div>`);
+}
 function syncStatus() {
   if (!S.settings.syncGist || !S.settings.syncKey) return 'Non configurée.';
   const st = S.syncState || {};
-  return [st.checked ? 'Dernière vérification : ' + new Date(st.checked).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : '',
-    st.ts ? 'roster relevé le ' + new Date(st.ts).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : '', st.msg || ''].filter(Boolean).join(' · ');
+  return [st.checked ? 'Dernière vérification : ' + fmtDT(st.checked) : '',
+    st.ts ? 'roster relevé le ' + fmtDT(st.ts) : '',
+    st.pc && st.pc.at ? 'ordinateur actif le ' + fmtDT(st.pc.at) : '', st.msg || '', syncAlert() ? '⚠ ' + syncAlert() : ''].filter(Boolean).join(' · ');
 }
 async function syncCheck(manual) {
   const id = S.settings.syncGist, key = S.settings.syncKey;
   if (!id || !key) { if (manual) toast('Renseignez le gist et la clé'); return; }
   if (S.syncBusy) return;
-  if (!S.syncState) S.syncState = await db.getMeta('syncState', {});
+  if (!S.syncState) { S.syncState = await db.getMeta('syncState', {}); showSyncAlert(); }
   if (!manual && S.syncState.checked && Date.now() - S.syncState.checked < 10 * 60000) return;
   if (!navigator.onLine) { if (manual) toast('Pas de réseau'); return; }
   S.syncBusy = true;
-  const done = async (msg) => { S.syncState.checked = Date.now(); S.syncState.msg = msg; await db.setMeta('syncState', S.syncState); const el = $('#syState'); if (el) el.textContent = syncStatus(); if (manual) toast(msg, 4000); };
+  const done = async (msg) => { S.syncState.checked = Date.now(); S.syncState.msg = msg; await db.setMeta('syncState', S.syncState); const el = $('#syState'); if (el) el.textContent = syncStatus(); showSyncAlert(); if (manual) toast(msg, 4000); };
   try {
     const r = await fetch(`https://api.github.com/gists/${id}`, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' } });
     if (!r.ok) throw new Error(r.status === 404 ? 'gist introuvable' : 'GitHub HTTP ' + r.status);
     const g = await r.json();
+    const sf = (g.files || {})['carnet-status.json'];
+    if (sf && !sf.truncated) {
+      try {
+        const st = await syncDecrypt(key, JSON.parse(sf.content));
+        if (st && st.at) S.syncState.pc = { at: st.at, ok: st.ok !== false, msg: String(st.msg || ''), tokenExpires: st.tokenExpires || null };
+      } catch (e) { /* unreadable report: ignored, the roster below gives the key error if any */ }
+    }
     const f = (g.files || {})['carnet-roster.json'];
     if (!f) throw new Error('fichier carnet-roster.json absent du gist');
     const env = JSON.parse(f.truncated ? await (await fetch(f.raw_url, { cache: 'no-store' })).text() : f.content);
     if (env.ts && S.syncState.ts && env.ts <= S.syncState.ts) { await done('Rien de nouveau'); return; }
-    const k = await crypto.subtle.importKey('raw', b64ToBytes(key), 'AES-GCM', false, ['decrypt']);
-    let plain;
-    try { plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64ToBytes(env.iv) }, k, b64ToBytes(env.ct)); } catch (e) { throw new Error('clé incorrecte'); }
-    const data = JSON.parse(new TextDecoder().decode(plain));
+    const data = await syncDecrypt(key, env);
     const files = (data.files || []).map((x) => new File([b64ToBytes(x.b64)], x.name || 'roster.pdf', { type: x.type || 'application/pdf' }));
     S.syncState.ts = env.ts || Date.now();
     await done(files.length ? `Nouveau roster reçu (${files.length} fichier${files.length > 1 ? 's' : ''})` : 'Message vide');
