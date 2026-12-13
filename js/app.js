@@ -17,7 +17,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '53';
+export const APP_VERSION = '54';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -1141,10 +1141,38 @@ async function wxFetchCheckWx(icaos, key) {
   S.wxRoute = 'CheckWX';
   return out;
 }
+/** met.no (Norwegian Meteorological Institute): worldwide raw METAR / TAF, no key, readable from a web page. */
+async function wxFetchMetNo(icaos) {
+  const get = async (kind, i) => {
+    const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 10000);
+    try {
+      const r = await fetch(`https://api.met.no/weatherapi/tafmetar/1.0/${kind}.txt?icao=${encodeURIComponent(i)}`, { cache: 'no-store', signal: ctl.signal });
+      if (!r.ok) throw new Error('met.no HTTP ' + r.status);
+      return (await r.text()).split('\n').map((l) => l.trim().replace(/=+$/, '').trim()).filter(Boolean);
+    } finally { clearTimeout(tm); }
+  };
+  const out = {};
+  await Promise.all(icaos.map(async (i) => {
+    const [ms, ts] = await Promise.all([get('metar', i), get('taf', i)]);
+    const m = ms.filter((l) => l.startsWith(i) || /^(METAR|SPECI)\s/.test(l));
+    const obsTime = (raw) => {
+      const x = /\s(\d{2})(\d{2})(\d{2})Z\s/.exec(raw + ' ');
+      if (!x) return undefined;
+      const n = new Date(); let t = Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), +x[1], +x[2], +x[3]);
+      if (t > Date.now() + 86400000) t = Date.UTC(n.getUTCFullYear(), n.getUTCMonth() - 1, +x[1], +x[2], +x[3]);
+      return t / 1000;
+    };
+    out[i] = { metar: m.length ? { rawOb: m[m.length - 1], obsTime: obsTime(m[m.length - 1]) } : null, prev: m.slice(-3, -1).reverse(), taf: ts.length ? ts[ts.length - 1] : null, name: '' };
+  }));
+  if (!icaos.some((i) => out[i].metar || out[i].taf)) throw new Error('met.no : aucune donnée');
+  S.wxRoute = 'met.no';
+  return out;
+}
 async function wxFetch(icaos) {
   const ids = icaos.join(',');
   const key = (S.settings.checkwxKey || '').trim();
-  if (key) { try { return await wxFetchCheckWx(icaos, key); } catch (e) { /* fall back to NOAA */ } }
+  if (key) { try { return await wxFetchCheckWx(icaos, key); } catch (e) { /* fall back */ } }
+  try { return await wxFetchMetNo(icaos); } catch (e) { /* fall back to NOAA */ }
   const get = wxGetJson;
   const [metars, tafs] = await Promise.all([
     get(`${WX_API}/metar?ids=${ids}&format=json&hours=3`),
@@ -1187,7 +1215,7 @@ function viewWx(v) {
         <a class="btn" href="${notamUrl(icaos)}" target="_blank" rel="noopener">📋 NOTAM (FAA)</a></div>
       <div class="small muted" id="wxState" style="margin-top:6px">${cache._t ? 'Dernière mise à jour : ' + new Date(cache._t).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) + (cache._r ? ' · via ' + h(cache._r) : '') : ''}</div>
       <details class="small" style="margin-top:6px"><summary>Clé CheckWX (facultatif, plus fiable)</summary>
-        <div class="muted" style="margin:4px 0">Si la météo ne se charge pas, créez un compte gratuit sur checkwx.com (API › clé personnelle) et collez la clé ici. Elle reste dans votre téléphone.</div>
+        <div class="muted" style="margin:4px 0">Facultatif : si la météo ne se charge pas, créez un compte gratuit sur checkwx.com (API › clé personnelle) et collez la clé ici. Elle reste dans votre téléphone.</div>
         <input id="wxKey" autocomplete="off" spellcheck="false" placeholder="clé API CheckWX" value="${h(S.settings.checkwxKey || '')}"></details></div>
     ${icaos.map((i) => {
       const a = airport(i), c = cache[i];
@@ -1198,7 +1226,7 @@ function viewWx(v) {
           ${c && c.prev && c.prev.length ? `<details class="small"><summary>METAR précédents</summary><div class="pre" style="max-height:none">${c.prev.map(h).join('\n')}</div></details>` : ''}</div>
         <div style="margin-top:8px"><b class="small">TAF</b>${c ? (c.taf ? `<div class="pre" style="max-height:none">${tafFmt(c.taf)}</div>` : '<div class="muted small">Pas de TAF.</div>') : ''}</div></div>`;
     }).join('')}
-    <div class="small muted" style="margin:0 2px 20px">Source METAR / TAF : aviationweather.gov (NOAA), données gardées pour consultation hors ligne. Les NOTAM s'ouvrent sur le site FAA (couverture mondiale). Information complémentaire : le dossier de vol de la compagnie fait foi.</div>`;
+    <div class="small muted" style="margin:0 2px 20px">Source METAR / TAF : met.no (institut météorologique norvégien), sinon aviationweather.gov (NOAA) ; données gardées pour consultation hors ligne. Les NOTAM s'ouvrent sur le site FAA (couverture mondiale). Information complémentaire : le dossier de vol de la compagnie fait foi.</div>`;
   $('#wxKey').onchange = async (e) => { S.settings.checkwxKey = e.target.value.trim(); await saveSettings(); toast('Clé enregistrée'); $('#wxGo').click(); };
   $('#wxIds').onchange = (e) => { S.wxIds = e.target.value.toUpperCase(); try { localStorage.setItem('wxIds', S.wxIds); } catch (x) { /* */ } render(); };
   $('#wxGo').onclick = async () => {
