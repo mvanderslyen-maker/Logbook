@@ -170,6 +170,7 @@ export function parseRoster(pages) {
       id: `${c.y}-${String(c.m).padStart(2, '0')}-${String(c.d).padStart(2, '0')}`,
       date: `${c.y}-${String(c.m).padStart(2, '0')}-${String(c.d).padStart(2, '0')}`,
       code: legs.length ? 'FLT' : code || (startMs ? 'DUTY' : ''),
+      first: code, // activity code printed at the top of the day (e.g. WFLY), kept even when flights follow
       start: startMs, end: endMs,
       sectors: legs.map((l) => `${l.flightNo} ${l.dep}-${l.arr}`),
       off: !legs.length && OFF_CODES.has(code.toUpperCase()),

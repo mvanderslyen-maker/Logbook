@@ -6,6 +6,7 @@ import * as EFB from './efb.js';
 import { setFleet, fleetList, fleetLookup, typeInfo, canonType, prettyReg, TYPES } from './types.js';
 import { finalize, isPast, functionTimes, engineTimes, dedupKey } from './flight.js';
 import { parseLogbookCsv, matchLogbook } from './logbook.js';
+import { widoEvents, wflyInRoster, wflyFromChange } from './monthlog.js';
 import { parseLegacy, csvToRows } from './legacy.js';
 import { parseRoster, pdfToItems, isSimCode } from './roster.js';
 import * as ST from './stats.js';
@@ -16,7 +17,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '52';
+export const APP_VERSION = '53';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -53,6 +54,7 @@ async function boot() {
   S.ftlTable = await db.getMeta('ftlTable', null);
   S.rateVersions = await db.getMeta('rateVersions', null);
   S.sncLog = await db.getMeta('sncLog', {});
+  S.wflyLog = await db.getMeta('wflyLog', {});
   S.lastBackup = await db.getMeta('lastBackup', 0);
   S.changesSinceBackup = await db.getMeta('changesSinceBackup', 0);
   hooks.onChange = onDataChange;
@@ -919,10 +921,79 @@ function fdpHtml(d) {
 // ---------------------------------------------------------------- PAY
 function viewPay(v) {
   const sub = S.paySub || 'slip';
-  v.innerHTML = `<div class="seg" style="margin-bottom:12px"><button data-ps="slip" class="${sub === 'slip' ? 'on' : ''}">Fiche de paye</button><button data-ps="exp" class="${sub === 'exp' ? 'on' : ''}">Frais réels</button></div><div id="pv"></div>`;
+  v.innerHTML = `<div class="seg" style="margin-bottom:12px"><button data-ps="slip" class="${sub === 'slip' ? 'on' : ''}">Fiche de paye</button><button data-ps="log" class="${sub === 'log' ? 'on' : ''}">Journal du mois</button><button data-ps="exp" class="${sub === 'exp' ? 'on' : ''}">Frais réels</button></div><div id="pv"></div>`;
   $$('[data-ps]').forEach((b) => b.onclick = () => { S.paySub = b.dataset.ps; render(); });
   if (sub === 'exp') return viewExpenses($('#pv'));
+  if (sub === 'log') return viewMonthLog($('#pv'));
   viewPayslip($('#pv'));
+}
+
+// ---------------------------------------------------------------- MONTHLY LOG (SNC, sector pay, WFLY, IDO, DDO)
+/** Everything paid as a variable for activity month ym ('YYYY-MM'), each list sorted by date. */
+function monthLogData(ym) {
+  const rank = payProfile().rank;
+  const ver = versionFor(ym);
+  const wido = (ver.wido && (ver.wido[rank] || ver.wido.CPT)) || {};
+  const snc = Object.values(S.sncLog || {}).filter((x) => String(x.date).startsWith(ym)).sort((a, b) => a.date.localeCompare(b.date));
+  const sectors = S.flights.filter((f) => f.kind === 'flight' && (f.date || '').startsWith(ym)).sort((a, b) => (a.off || 0) - (b.off || 0))
+    .map((f) => { const bd = band(gcNm(f.dep, f.arr)); return { f, bd, amount: bd ? sectorRates(rank, ym)[bd] || 0 : 0 }; });
+  // duties of the month plus the first day of the next one (a duty on the last day can encroach on it)
+  const next = addMonths(ym, 1) + '-01';
+  const du = S.duties.filter((d) => (d.date || '').startsWith(ym) || d.date === next || d.date === addMonths(ym, -1) + '-' + String(new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 1, 0)).getUTCDate()).padStart(2, '0'));
+  const w = widoEvents(du, tzName(S.settings.base) || 'UTC').filter((x) => x.date.startsWith(ym));
+  const wfly = new Map();
+  for (const x of wflyInRoster(du.filter((d) => d.date.startsWith(ym)))) wfly.set(x.date, { ...x, source: 'roster' });
+  for (const x of Object.values(S.wflyLog || {})) if (x.date.startsWith(ym)) wfly.set(x.date, { ...wfly.get(x.date), ...x, source: 'changement' });
+  return {
+    rank, ver, wido,
+    snc, sncAccepted: snc.filter((x) => x.decision === 'accept').length,
+    sectors,
+    wfly: [...wfly.values()].sort((a, b) => a.date.localeCompare(b.date)),
+    ddo: w.filter((x) => x.kind === 'DDO'),
+    ido: w.filter((x) => x.kind === 'IDO'),
+  };
+}
+
+function viewMonthLog(v) {
+  if (!S.logMonth) S.logMonth = isoDate(new Date()).slice(0, 7);
+  const ym = S.logMonth;
+  const L = monthLogData(ym);
+  const money = (x) => fmtMoney(x, 'EUR');
+  const sec = (title, n, total, body, empty) => `<div class="card"><div class="spread"><h2 style="margin:0">${title} (${n})</h2>${total != null ? `<b>${money(total)}</b>` : ''}</div>
+    ${n ? `<div class="scrollx" style="margin-top:8px"><table class="t">${body}</table></div>` : `<div class="small muted" style="margin-top:6px">${empty}</div>`}</div>`;
+  const year = ym.slice(0, 4);
+  const sncBody = L.snc.map((x, i) => `<tr><td style="text-align:left;white-space:nowrap"><b>${fmtDateShort(x.date)}</b></td>
+    <td style="text-align:left">${h(x.reason || '')}<div class="small muted">reçu le ${x.received ? new Date(x.received).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : '?'}</div></td>
+    <td><select data-snc="${h(x.date)}"><option value="accept"${x.decision === 'accept' ? ' selected' : ''}>Accepté</option><option value="refuse"${x.decision !== 'accept' ? ' selected' : ''}>Refusé</option></select></td></tr>`).join('');
+  const secBody = L.sectors.map((s) => `<tr><td style="text-align:left;white-space:nowrap">${fmtDateShort(s.f.date)}</td><td style="text-align:left">${h(s.f.flightNo || '')} ${h(s.f.dep)}-${h(s.f.arr)}${s.f.planned ? ' <span class="badge p">prévu</span>' : ''}</td><td>${s.bd || '?'}</td><td>${money(s.amount)}</td></tr>`).join('');
+  const wflyBody = L.wfly.map((x) => `<tr><td style="text-align:left;white-space:nowrap">${fmtDateShort(x.date)}</td><td style="text-align:left">${h(x.what || '')}<div class="small muted">${x.source === 'changement' ? 'WFLY remplacé par une activité' + (x.detected ? ', vu le ' + new Date(x.detected).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : '') : 'jour WFLY avec activité au roster'}</div></td><td>${money(L.wido.WFLY || 0)}</td></tr>`).join('');
+  const wBody = (list, amt) => list.map((x) => `<tr><td style="text-align:left;white-space:nowrap">${fmtDateShort(x.date)}</td><td style="text-align:left">duty du ${fmtDateShort(x.dutyDate)} terminé à ${x.endLocal} (heure locale base)</td><td>${money(amt || 0)}</td></tr>`).join('');
+  const secTotal = L.sectors.reduce((s, x) => s + x.amount, 0);
+  v.innerHTML = `
+    <div class="pager">
+      <button class="btn" id="lgPrev">‹</button>
+      <div style="text-align:center"><b>Journal de ${monthName(ym)}</b><div class="small muted">activité du mois, payée sur la fiche du mois suivant</div></div>
+      <button class="btn" id="lgNext">›</button>
+    </div>
+    ${sec('SNC', L.snc.length, L.sncAccepted * (L.ver.snc || 0), sncBody, 'Aucun SNC détecté ce mois-ci.')}
+    <div class="small muted" style="margin:-6px 2px 12px">Acceptés : <b>${L.sncAccepted}</b> · refus utilisés en ${year} : <b>${sncRefusalsUsed(year)}/12</b>. Un SNC n'est payé que s'il est marqué « Accepté ».</div>
+    ${sec('Sector pay', L.sectors.length, secTotal, secBody, 'Aucun vol ce mois-ci.')}
+    ${sec('WFLY déclenchés', L.wfly.length, L.wfly.length * (L.wido.WFLY || 0), wflyBody, 'Aucun WFLY déclenché ce mois-ci.')}
+    ${sec('IDO', L.ido.length, L.ido.length * (L.wido.IDO || 0), wBody(L.ido, L.wido.IDO), 'Aucun IDO ce mois-ci.')}
+    ${sec('DDO', L.ddo.length, L.ddo.length * (L.wido.DDO || 0), wBody(L.ddo, L.wido.DDO), 'Aucun DDO ce mois-ci.')}
+    <div class="small muted" style="margin:0 2px 70px">Mis à jour à chaque roster reçu. IDO / DDO : fin de duty après 00:00 (heure locale de la base) la veille d'un jour off — DDO jusqu'à 01:29, IDO à partir de 01:30, heures réelles quand le roster les donne. Montants d'après le barème ${h(L.ver.id || '')} (${h(RANK_LABEL[L.rank] || L.rank)}). Ces nombres sont repris en « auto » sur la fiche de paye.</div>`;
+  $('#lgPrev').onclick = () => { S.logMonth = addMonths(ym, -1); render(); };
+  $('#lgNext').onclick = () => { S.logMonth = addMonths(ym, 1); render(); };
+  $$('[data-snc]').forEach((el) => el.onchange = async () => {
+    const x = S.sncLog[el.dataset.snc];
+    if (!x) return;
+    x.decision = el.value;
+    await db.setMeta('sncLog', S.sncLog);
+    const d = S.duties.find((y) => y.id === x.date);
+    if (d) { d.snc = x.decision === 'accept'; await db.put('duties', d); }
+    toast(x.decision === 'accept' ? 'SNC accepté' : 'SNC refusé');
+    render();
+  });
 }
 
 function addMonths(ym, k) {
@@ -944,6 +1015,12 @@ function viewPayslip(v) {
   const fl = S.flights.filter((f) => f.date.startsWith(am) && isPast(f));
   const du = S.duties.filter((d) => (d.date || '').startsWith(am));
   const auto = autoCounts(fl, du, S.settings.base);
+  {
+    // counts from the monthly log (Paye › Journal du mois)
+    const L = monthLogData(am);
+    auto.ddo = L.ddo.length; auto.ido = L.ido.length; auto.wfly = L.wfly.length;
+    if (L.snc.length) auto.snc = L.sncAccepted;
+  }
   const extras = (S.payExtras || {})[am] || {};
   const r = computePayslip({ profile: prof, payMonth: pm, flights: fl, extras, auto });
   const money = (x) => fmtMoney(x, 'EUR');
@@ -1948,7 +2025,7 @@ function viewRecords(sv, fl) {
 const SNAP_KEEP = 10;
 let snapTimer = null, pendingChanges = 0;
 function backupData() {
-  return { app: 'carnet-de-vol', version: 1, exported: new Date().toISOString(), settings: S.settings, prior: S.prior, flights: S.flights, duties: S.duties, expenses: S.expenses, payExtras: S.payExtras, ftlTable: S.ftlTable, rateVersions: S.rateVersions, sncLog: S.sncLog };
+  return { app: 'carnet-de-vol', version: 1, exported: new Date().toISOString(), settings: S.settings, prior: S.prior, flights: S.flights, duties: S.duties, expenses: S.expenses, payExtras: S.payExtras, ftlTable: S.ftlTable, rateVersions: S.rateVersions, sncLog: S.sncLog, wflyLog: S.wflyLog };
 }
 function onDataChange() {
   pendingChanges++;
@@ -2061,19 +2138,19 @@ function sncVerdict(c, T) {
 function sncRefusalsUsed(year) {
   return Object.values(S.sncLog || {}).filter((x) => x.decision === 'refuse' && String(x.date).startsWith(year)).length;
 }
-function sncBoxHtml(dc, T) {
+function sncBoxHtml(dc, T, fromPc) {
   if (!dc.length) return '';
   const rows = dc.map((c, i) => ({ c, i, v: sncVerdict(c, T) }));
   const year = new Date(T).getUTCFullYear();
   const used = sncRefusalsUsed(String(year));
   const any = rows.some((x) => x.v.snc);
   return `<div class="card" style="margin-bottom:10px"><h2>Short Notice Change (SNC)</h2>
-    <label class="f">Changement reçu le (heure du téléphone)<input type="datetime-local" id="sncT" value="${(() => { const d = new Date(T - new Date(T).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); })()}"></label>
+    <label class="f">${fromPc ? 'Changement vu sur eCrew par l\'ordinateur le (corrigez avec l\'heure de publication si vous la connaissez)' : 'Changement reçu le (heure du téléphone)'}<input type="datetime-local" id="sncT" value="${(() => { const d = new Date(T - new Date(T).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); })()}"></label>
     <div class="small">${rows.map(({ c, i, v }) => `<div style="padding:6px 0;border-bottom:1px solid var(--line)">
       <b>${fmtDateShort(c.date)}</b> ${v.snc ? '<span class="badge p">SNC</span>' : v.offDay ? '<span class="badge">WIDO / WFLY</span>' : '<span class="badge">pas un SNC</span>'}<br>
       <span class="muted">${h(c.before)} → ${h(c.after)}</span><br>${h(v.reason)}
-      ${v.snc ? `<div class="row" style="margin-top:4px"><label class="check" style="padding:4px 8px"><input type="radio" name="snc${i}" value="accept" checked> Accepté (prime ${fmtMoney(versionFor(c.date.slice(0, 7)).snc, 'EUR')})</label><label class="check" style="padding:4px 8px"><input type="radio" name="snc${i}" value="refuse"> Refusé</label></div>` : ''}</div>`).join('')}</div>
-    <div class="small muted" style="margin-top:6px">Fenêtre SNC : 72 h avant le début du duty (heures UTC). Refus utilisés en ${year} : <b>${used}/12</b>.${any ? ' Si vous refusez un SNC, réimportez ensuite le roster corrigé par crewing.' : ''} Changement reçu en jour off ou en congé : pas d'obligation de l'accepter. Une perturbation massive dans les 12 h avant le duty suspend le droit de refus.</div></div>`;
+      ${v.snc ? `<div class="row" style="margin-top:4px"><label class="check" style="padding:4px 8px"><input type="radio" name="snc${i}" value="accept"> Accepté (prime ${fmtMoney(versionFor(c.date.slice(0, 7)).snc, 'EUR')})</label><label class="check" style="padding:4px 8px"><input type="radio" name="snc${i}" value="refuse" checked> Refusé</label></div>` : ''}</div>`).join('')}</div>
+    <div class="small muted" style="margin-top:6px">Fenêtre SNC : 72 h avant le début du duty (heures UTC). Un SNC n'est compté accepté (payé) que si vous cochez « Accepté » ; sinon il compte comme refusé. Modifiable ensuite dans Paye › Journal du mois. Refus utilisés en ${year} : <b>${used}/12</b>.${any ? ' Si vous refusez un SNC, réimportez ensuite le roster corrigé par crewing.' : ''} Changement reçu en jour off ou en congé : pas d'obligation de l'accepter. Une perturbation massive dans les 12 h avant le duty suspend le droit de refus.</div></div>`;
 }
 
 // ---------------------------------------------------------------- MORE: import / settings / backup
@@ -2436,7 +2513,7 @@ async function syncCheck(manual) {
     const files = (data.files || []).map((x) => new File([b64ToBytes(x.b64)], x.name || 'roster.pdf', { type: x.type || 'application/pdf' }));
     S.syncState.ts = env.ts || Date.now();
     await done(files.length ? `Nouveau roster reçu (${files.length} fichier${files.length > 1 ? 's' : ''})` : 'Message vide');
-    if (files.length) await importRosterFiles(files);
+    if (files.length) await importRosterFiles(files, { received: Date.parse(data.fetchedAt) || env.ts || null });
   } catch (e) {
     await done('Synchro impossible : ' + e.message);
   } finally { S.syncBusy = false; }
@@ -2482,7 +2559,7 @@ async function importSharedFiles() {
   } catch (e) { toast('Import du fichier partagé impossible : ' + e.message, 5000); }
 }
 
-async function importRosterFiles(files) {
+async function importRosterFiles(files, opts = {}) {
   files = [...(files || [])];
   if (!files.length) return;
   const results = [], errors = [];
@@ -2518,7 +2595,7 @@ async function importRosterFiles(files) {
   openDlg(results.length === 1 ? `Roster ${fmtDate(results[0].r.period.from)} → ${fmtDate(results[0].r.period.to)}` : `${results.length} rosters`, `<div class="dlg-b">
     ${owner ? `<p class="small">${h(titleCase(owner.name))} · ${h(owner.rank)} · base ${h(owner.base)} · ${h(owner.type)}</p>` : ''}
     ${errors.length ? `<div class="warnbox small" style="margin-bottom:8px">Non lus :<br>${errors.map(h).join('<br>')}</div>` : ''}
-    <div id="sncBox">${sncBoxHtml(results.flatMap((x) => x.dutyChanges), now())}</div>
+    <div id="sncBox">${sncBoxHtml(results.flatMap((x) => x.dutyChanges), opts.received || now(), !!opts.received)}</div>
     ${(() => {
       const ch = results.flatMap((x) => x.changes), dc = results.flatMap((x) => x.dutyChanges);
       if (!ch.length && !dc.length) return results.some((x) => x.updated.length) ? '<div class="small" style="margin-bottom:8px">✓ Aucun changement par rapport au roster déjà importé.</div>' : '';
@@ -2542,10 +2619,10 @@ async function importRosterFiles(files) {
   </div>`,
   `<button class="btn primary" id="doRos">Importer</button>`);
   const allDc = results.flatMap((x) => x.dutyChanges);
-  let sncT = now();
+  let sncT = opts.received || now();
   const bindSnc = () => {
     const el = $('#sncT');
-    if (el) el.onchange = () => { const t = new Date(el.value).getTime(); if (!isNaN(t)) { sncT = t; $('#sncBox').innerHTML = sncBoxHtml(allDc, sncT); bindSnc(); } };
+    if (el) el.onchange = () => { const t = new Date(el.value).getTime(); if (!isNaN(t)) { sncT = t; $('#sncBox').innerHTML = sncBoxHtml(allDc, sncT, !!opts.received); bindSnc(); } };
   };
   bindSnc();
   $('#doRos').onclick = async () => {
@@ -2554,11 +2631,19 @@ async function importRosterFiles(files) {
     allDc.forEach((c, i) => {
       const v = sncVerdict(c, sncT);
       if (!v.snc) return;
-      const dec = (document.querySelector(`input[name="snc${i}"]:checked`) || {}).value || 'accept';
+      const dec = (document.querySelector(`input[name="snc${i}"]:checked`) || {}).value || 'refuse';
       S.sncLog[c.date] = { date: c.date, decision: dec, reason: v.reason, received: new Date(sncT).toISOString() };
       if (dec === 'accept') c.d.snc = true;
     });
     await db.setMeta('sncLog', S.sncLog);
+    // WFLY triggered: a day that was WFLY in the previous import is now an activity
+    S.wflyLog = S.wflyLog || {};
+    let wflyNew = 0;
+    for (const x of results) for (const d of x.r.duties) {
+      const w = wflyFromChange(S.duties.find((y) => y.id === d.id), d);
+      if (w && !S.wflyLog[w.date]) { S.wflyLog[w.date] = { ...w, detected: new Date(sncT).toISOString() }; wflyNew++; }
+    }
+    if (wflyNew) await db.setMeta('wflyLog', S.wflyLog);
     // keep an SNC flag from an earlier import of the same day
     for (const x of results) for (const d of x.r.duties) { const o = S.duties.find((y) => y.id === d.id); if (o && o.snc && d.snc == null) d.snc = o.snc; }
     const addPast = $('#addPast') && $('#addPast').checked;
@@ -2625,6 +2710,7 @@ async function restoreData(data) {
     if (data.payExtras) { S.payExtras = data.payExtras; await db.setMeta('payExtras', S.payExtras); }
     if (data.rateVersions) { await saveRates(data.rateVersions); }
     if (data.sncLog) { S.sncLog = data.sncLog; await db.setMeta('sncLog', S.sncLog); }
+    if (data.wflyLog) { S.wflyLog = data.wflyLog; await db.setMeta('wflyLog', S.wflyLog); }
     if (data.ftlTable) { S.ftlTable = data.ftlTable; await db.setMeta('ftlTable', S.ftlTable); }
     if (Array.isArray(data.expenses)) { await db.clear('expenses'); await db.putMany('expenses', data.expenses); S.expenses = data.expenses; }
     S.settings = { ...S.settings, ...(data.settings || {}) }; await saveSettings();
