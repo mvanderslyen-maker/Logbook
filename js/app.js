@@ -15,7 +15,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '50';
+export const APP_VERSION = '51';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -75,6 +75,8 @@ async function boot() {
     });
   }
   requestPersistence();
+  setTimeout(() => syncCheck(false), 1500);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) syncCheck(false); });
   setInterval(() => { if (S.tab === 'home') render(); }, 60000);
 }
 
@@ -2120,6 +2122,13 @@ function viewMore(v) {
       ${[['ldgDay', 'Att. jour'], ['ldgNight', 'Att. nuit']].map(([k, l]) => `<label class="f">${l}<input data-prior="${k}" type="number" value="${p[k] || ''}"></label>`).join('')}</div>
     <button class="btn" id="pSave">Enregistrer</button></div>
 
+  <div class="card"><h2>Synchro automatique eCrew</h2>
+    <p class="small muted" style="margin-top:0">Votre ordinateur de la maison relève le roster sur eCrew, le chiffre et le dépose dans une boîte aux lettres privée (gist GitHub secret). L'app la consulte à chaque ouverture et vous propose la mise à jour. La clé ne quitte jamais votre ordinateur et votre téléphone.</p>
+    <label class="f">Identifiant du gist<input id="syGist" autocomplete="off" spellcheck="false" value="${h(S.settings.syncGist || '')}" placeholder="ex. 3f2a…"></label>
+    <label class="f">Clé de chiffrement<input id="syKey" autocomplete="off" spellcheck="false" value="${h(S.settings.syncKey || '')}" placeholder="clé fournie par l'ordinateur"></label>
+    <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn" id="sySave">Enregistrer</button><button class="btn" id="syNow">Vérifier maintenant</button></div>
+    <div class="small muted" id="syState" style="margin-top:6px">${h(syncStatus())}</div></div>
+
   <div class="card"><h2>Sauvegarde</h2>
     <p class="small muted" style="margin-top:0">Les données restent sur ce téléphone. Faites une sauvegarde régulière (Drive, e-mail…).</p>
     <div class="grid2">
@@ -2166,6 +2175,12 @@ function viewMore(v) {
   $('#pPaySave').onclick = () => savePay(false);
   ['#pNet', '#pTax', '#pPas', '#pUni', '#pSaye', '#pLoy', '#pBasic', '#p90', '#pNsF', '#pCpRef', '#pCpDiv'].forEach((k) => { const el = $(k); if (el) el.onchange = () => savePay(true); });
   bindRatesCard();
+  $('#sySave').onclick = async () => {
+    S.settings.syncGist = $('#syGist').value.trim().replace(/^.*gist\.github\.com\/(?:[^/]+\/)?/, '').replace(/[^0-9a-f]/gi, '');
+    S.settings.syncKey = $('#syKey').value.trim();
+    await saveSettings(); toast('Synchro enregistrée'); syncCheck(true);
+  };
+  $('#syNow').onclick = () => syncCheck(true);
   $('#bkJson').onclick = backupJson;
   $('#bkSnaps').onclick = showSnapshots;
   $('#bkRestore').onchange = (e) => restoreJson(e.target.files[0]);
@@ -2334,6 +2349,47 @@ function analyzeRoster(r) {
   const today = isoDate(new Date(now()));
   const kind = r.period.to < today ? 'past' : r.period.from > today ? 'future' : 'current';
   return { r, kind, replaceable: removed, updated, changes, dutyChanges, enrich, fresh, missedPast, missedDone, upToDate };
+}
+
+
+// ---------------------------------------------------------------- AUTO SYNC (home computer → encrypted secret gist → app)
+// Envelope (file carnet-roster.json in the gist): {v:1, ts, alg:'AES-GCM', iv: b64(12 bytes), ct: b64(ciphertext+tag)}
+// Plaintext: {v:1, source, fetchedAt, files:[{name, type, b64}]}. Key: 32 random bytes, base64.
+const b64ToBytes = (b) => Uint8Array.from(atob(String(b).replace(/-/g, '+').replace(/_/g, '/').replace(/\s/g, '')), (c) => c.charCodeAt(0));
+function syncStatus() {
+  if (!S.settings.syncGist || !S.settings.syncKey) return 'Non configurée.';
+  const st = S.syncState || {};
+  return [st.checked ? 'Dernière vérification : ' + new Date(st.checked).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : '',
+    st.ts ? 'roster relevé le ' + new Date(st.ts).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : '', st.msg || ''].filter(Boolean).join(' · ');
+}
+async function syncCheck(manual) {
+  const id = S.settings.syncGist, key = S.settings.syncKey;
+  if (!id || !key) { if (manual) toast('Renseignez le gist et la clé'); return; }
+  if (S.syncBusy) return;
+  if (!S.syncState) S.syncState = await db.getMeta('syncState', {});
+  if (!manual && S.syncState.checked && Date.now() - S.syncState.checked < 10 * 60000) return;
+  if (!navigator.onLine) { if (manual) toast('Pas de réseau'); return; }
+  S.syncBusy = true;
+  const done = async (msg) => { S.syncState.checked = Date.now(); S.syncState.msg = msg; await db.setMeta('syncState', S.syncState); const el = $('#syState'); if (el) el.textContent = syncStatus(); if (manual) toast(msg, 4000); };
+  try {
+    const r = await fetch(`https://api.github.com/gists/${id}`, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' } });
+    if (!r.ok) throw new Error(r.status === 404 ? 'gist introuvable' : 'GitHub HTTP ' + r.status);
+    const g = await r.json();
+    const f = (g.files || {})['carnet-roster.json'];
+    if (!f) throw new Error('fichier carnet-roster.json absent du gist');
+    const env = JSON.parse(f.truncated ? await (await fetch(f.raw_url, { cache: 'no-store' })).text() : f.content);
+    if (env.ts && S.syncState.ts && env.ts <= S.syncState.ts) { await done('Rien de nouveau'); return; }
+    const k = await crypto.subtle.importKey('raw', b64ToBytes(key), 'AES-GCM', false, ['decrypt']);
+    let plain;
+    try { plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64ToBytes(env.iv) }, k, b64ToBytes(env.ct)); } catch (e) { throw new Error('clé incorrecte'); }
+    const data = JSON.parse(new TextDecoder().decode(plain));
+    const files = (data.files || []).map((x) => new File([b64ToBytes(x.b64)], x.name || 'roster.pdf', { type: x.type || 'application/pdf' }));
+    S.syncState.ts = env.ts || Date.now();
+    await done(files.length ? `Nouveau roster reçu (${files.length} fichier${files.length > 1 ? 's' : ''})` : 'Message vide');
+    if (files.length) await importRosterFiles(files);
+  } catch (e) {
+    await done('Synchro impossible : ' + e.message);
+  } finally { S.syncBusy = false; }
 }
 
 /** Files shared to the app from another app (eCrew, mail…) through Android's share menu. */
