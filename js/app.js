@@ -15,7 +15,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '49';
+export const APP_VERSION = '50';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -65,6 +65,7 @@ async function boot() {
   sortFlights();
   $$('#tabbar button').forEach((b) => b.addEventListener('click', () => go(b.dataset.tab)));
   go(location.hash.slice(1) || 'home');
+  importSharedFiles();
   if ('serviceWorker' in navigator) {
     const hadController = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => reg.update()).catch(() => {});
@@ -2335,6 +2336,24 @@ function analyzeRoster(r) {
   return { r, kind, replaceable: removed, updated, changes, dutyChanges, enrich, fresh, missedPast, missedDone, upToDate };
 }
 
+/** Files shared to the app from another app (eCrew, mail…) through Android's share menu. */
+async function importSharedFiles() {
+  if (!/[?&]shared=1/.test(location.search) || !('caches' in window)) return;
+  history.replaceState(null, '', location.pathname + location.hash);
+  try {
+    const c = await caches.open('carnet-shared');
+    const files = [];
+    for (const req of await c.keys()) {
+      const r = await c.match(req);
+      const name = decodeURIComponent(r.headers.get('x-name') || 'roster.pdf');
+      files.push(new File([await r.blob()], name, { type: r.headers.get('content-type') || 'application/pdf' }));
+      await c.delete(req);
+    }
+    if (!files.length) { toast('Aucun fichier reçu : partagez le roster en PDF'); return; }
+    await importRosterFiles(files);
+  } catch (e) { toast('Import du fichier partagé impossible : ' + e.message, 5000); }
+}
+
 async function importRosterFiles(files) {
   files = [...(files || [])];
   if (!files.length) return;
@@ -2345,8 +2364,10 @@ async function importRosterFiles(files) {
       const file = files[i];
       toast(`Lecture du roster ${i + 1}/${files.length}…`, 8000);
       try {
-        if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') throw new Error("format non pris en charge (PDF uniquement pour l'instant)");
-        const pages = await pdfToItems(pdfjs, new Uint8Array(await file.arrayBuffer()));
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const isPdf = bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46; // %PDF
+        if (!isPdf) throw new Error("format non pris en charge (PDF uniquement pour l'instant)");
+        const pages = await pdfToItems(pdfjs, bytes);
         results.push(analyzeRoster(parseRoster(pages)));
       } catch (e) {
         errors.push(`${file.name} : ${e.message}`);

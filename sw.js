@@ -1,5 +1,5 @@
 // Service worker: caches the whole app so it works offline (in flight, abroad…).
-const CACHE = 'carnet-v49';
+const CACHE = 'carnet-v50';
 const ASSETS = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
   './js/app.js', './js/db.js', './js/airports.js', './js/types.js', './js/flight.js', './js/legacy.js',
@@ -15,7 +15,23 @@ self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
 // Network first (to get updates), cache fallback (offline).
+// Android "Share → Carnet de vol": keep the shared PDF(s), then open the app which imports them.
+const SHARE_CACHE = 'carnet-shared';
+async function receiveShare(req) {
+  try {
+    const fd = await req.formData();
+    const files = fd.getAll('files').filter((f) => f && typeof f !== 'string');
+    const c = await caches.open(SHARE_CACHE);
+    for (const k of await c.keys()) await c.delete(k);
+    let i = 0;
+    for (const f of files) {
+      await c.put(new Request(`./shared/${Date.now()}-${i++}`), new Response(f, { headers: { 'content-type': f.type || 'application/octet-stream', 'x-name': encodeURIComponent(f.name || 'roster.pdf') } }));
+    }
+  } catch (err) { /* nothing to keep */ }
+  return Response.redirect('./index.html?shared=1#home', 303);
+}
 self.addEventListener('fetch', (e) => {
+  if (e.request.method === 'POST' && new URL(e.request.url).pathname.endsWith('/share-target')) { e.respondWith(receiveShare(e.request)); return; }
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(
     fetch(e.request.url, { cache: 'no-cache', credentials: 'same-origin' }).then((r) => {
