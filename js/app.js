@@ -17,7 +17,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '54';
+export const APP_VERSION = '55';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -2539,9 +2539,11 @@ async function syncCheck(manual) {
     if (env.ts && S.syncState.ts && env.ts <= S.syncState.ts) { await done('Rien de nouveau'); return; }
     const data = await syncDecrypt(key, env);
     const files = (data.files || []).map((x) => new File([b64ToBytes(x.b64)], x.name || 'roster.pdf', { type: x.type || 'application/pdf' }));
-    S.syncState.ts = env.ts || Date.now();
-    await done(files.length ? `Nouveau roster reçu (${files.length} fichier${files.length > 1 ? 's' : ''})` : 'Message vide');
-    if (files.length) await importRosterFiles(files, { received: Date.parse(data.fetchedAt) || env.ts || null });
+    // the roster is marked received only once imported: a closed dialog offers it again at the next check
+    const markDone = async () => { S.syncState.ts = env.ts || Date.now(); await db.setMeta('syncState', S.syncState); };
+    if (!files.length) { await markDone(); await done('Message vide'); return; }
+    await done(`Nouveau roster reçu (${files.length} fichier${files.length > 1 ? 's' : ''}) : appuyez sur Importer`);
+    await importRosterFiles(files, { received: Date.parse(data.fetchedAt) || env.ts || null, onImported: markDone });
   } catch (e) {
     await done('Synchro impossible : ' + e.message);
   } finally { S.syncBusy = false; }
@@ -2700,6 +2702,7 @@ async function importRosterFiles(files, opts = {}) {
       if (!ids2.includes(owner.id)) { ids2.push(owner.id); S.settings.selfId = ids2.join(' '); changed = true; }
       if (changed) await saveSettings();
     }
+    if (opts.onImported) await opts.onImported();
     closeDlg();
     toast(`${results.length} roster(s) importé(s) : ${nAdded} vol(s) ajouté(s), ${nEnriched} complété(s)`, 4500);
     go('home');
