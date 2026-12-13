@@ -17,7 +17,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '55';
+export const APP_VERSION = '56';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -2282,12 +2282,15 @@ function viewMore(v) {
   $('#pPaySave').onclick = () => savePay(false);
   ['#pNet', '#pTax', '#pPas', '#pUni', '#pSaye', '#pLoy', '#pBasic', '#p90', '#pNsF', '#pCpRef', '#pCpDiv'].forEach((k) => { const el = $(k); if (el) el.onchange = () => savePay(true); });
   bindRatesCard();
-  $('#sySave').onclick = async () => {
-    S.settings.syncGist = $('#syGist').value.trim().replace(/^.*gist\.github\.com\/(?:[^/]+\/)?/, '').replace(/[^0-9a-f]/gi, '');
-    S.settings.syncKey = $('#syKey').value.trim();
-    await saveSettings(); toast('Synchro enregistrée'); syncCheck(true);
+  const sySaveFields = async () => {
+    const g = $('#syGist').value.trim().replace(/^.*gist\.github\.com\/(?:[^/]+\/)?/, '').replace(/[^0-9a-f]/gi, '');
+    const k = $('#syKey').value.trim().replace(/\s+/g, '');
+    if (g === (S.settings.syncGist || '') && k === (S.settings.syncKey || '')) return false;
+    S.settings.syncGist = g; S.settings.syncKey = k;
+    await saveSettings(); return true;
   };
-  $('#syNow').onclick = () => syncCheck(true);
+  $('#sySave').onclick = async () => { await sySaveFields(); toast('Synchro enregistrée'); syncCheck(true); };
+  $('#syNow').onclick = async () => { await sySaveFields(); syncCheck(true); };
   $('#bkJson').onclick = backupJson;
   $('#bkSnaps').onclick = showSnapshots;
   $('#bkRestore').onchange = (e) => restoreJson(e.target.files[0]);
