@@ -5,6 +5,7 @@ import { sunElevation } from './sun.js';
 import * as EFB from './efb.js';
 import { setFleet, fleetList, fleetLookup, typeInfo, canonType, prettyReg, TYPES } from './types.js';
 import { finalize, isPast, functionTimes, engineTimes, dedupKey } from './flight.js';
+import { parseLogbookCsv, matchLogbook } from './logbook.js';
 import { parseLegacy, csvToRows } from './legacy.js';
 import { parseRoster, pdfToItems, isSimCode } from './roster.js';
 import * as ST from './stats.js';
@@ -2416,6 +2417,17 @@ async function syncCheck(manual) {
         if (st && st.at) S.syncState.pc = { at: st.at, ok: st.ok !== false, msg: String(st.msg || ''), tokenExpires: st.tokenExpires || null };
       } catch (e) { /* unreadable report: ignored, the roster below gives the key error if any */ }
     }
+    const lf = (g.files || {})['carnet-logbook.json'];
+    if (lf) {
+      const lenv = JSON.parse(lf.truncated ? await (await fetch(lf.raw_url, { cache: 'no-store' })).text() : lf.content);
+      if (!(lenv.ts && S.syncState.logTs && lenv.ts <= S.syncState.logTs)) {
+        const ldata = await syncDecrypt(key, lenv);
+        const n = await applyLogbookRegs(ldata.files || []);
+        S.syncState.logTs = lenv.ts || Date.now();
+        await db.setMeta('syncState', S.syncState);
+        if (n) setTimeout(() => toast(`Immatriculations ajoutées sur ${n} vol${n > 1 ? 's' : ''} (récap carnet eCrew)`, 4500), manual ? 4500 : 0);
+      }
+    }
     const f = (g.files || {})['carnet-roster.json'];
     if (!f) throw new Error('fichier carnet-roster.json absent du gist');
     const env = JSON.parse(f.truncated ? await (await fetch(f.raw_url, { cache: 'no-store' })).text() : f.content);
@@ -2428,6 +2440,28 @@ async function syncCheck(manual) {
   } catch (e) {
     await done('Synchro impossible : ' + e.message);
   } finally { S.syncBusy = false; }
+}
+
+/** Registrations from the eCrew "Pilot LogBook report" CSV, put on flights that have none. Returns how many. */
+async function applyLogbookRegs(files) {
+  const rows = [];
+  for (const x of files) if (/csv/i.test(x.type || '') || /\.csv$/i.test(x.name || '')) rows.push(...parseLogbookCsv(new TextDecoder().decode(b64ToBytes(x.b64))));
+  if (!rows.length) return 0;
+  const m = matchLogbook(S.flights, rows);
+  const byId = new Map(m.fill.map((x) => [x.id, x.reg]));
+  const changed = [];
+  for (const f of S.flights) {
+    if (!byId.has(f.id)) continue;
+    const g = { ...f, reg: prettyReg(byId.get(f.id)) };
+    finalize(g);
+    changed.push(g);
+  }
+  if (changed.length) {
+    await db.putMany('flights', changed);
+    for (const g of changed) S.flights[S.flights.findIndex((z) => z.id === g.id)] = g;
+    render();
+  }
+  return changed.length;
 }
 
 /** Files shared to the app from another app (eCrew, mail…) through Android's share menu. */
