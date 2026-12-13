@@ -17,7 +17,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '56';
+export const APP_VERSION = '57';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -2147,9 +2147,11 @@ function sncVerdict(c, T) {
     return { snc: false, reason: 'réserve non avancée', inWindow: true };
   }
   if (oSb && dFlt) {
-    const lim = o.start + 90 * 60000;
-    if (d.start < lim) return { snc: true, reason: `duty à ${isoClock(new Date(d.start))}Z, avant début de réserve + 90 min (${isoClock(new Date(lim))}Z)`, inWindow: true };
-    return { snc: false, reason: `duty après début de réserve + 90 min : pouvait être donné le jour même`, inWindow: true };
+    // a duty given within the standby window is a normal use of the standby, not an SNC
+    const win = `${isoClock(new Date(o.start))}Z-${o.end ? isoClock(new Date(o.end)) + 'Z' : '?'}`;
+    if (d.start < o.start) return { snc: true, reason: `duty à ${isoClock(new Date(d.start))}Z, avant la fenêtre de réserve (${win})`, inWindow: true };
+    if (o.end && d.start > o.end) return { snc: true, reason: `duty à ${isoClock(new Date(d.start))}Z, après la fenêtre de réserve (${win})`, inWindow: true };
+    return { snc: false, reason: `duty à ${isoClock(new Date(d.start))}Z dans la fenêtre de réserve (${win}) : pas un SNC`, inWindow: true };
   }
   if (oFlt && dSb) return { snc: false, reason: 'duty remplacé par une réserve : si vous êtes appelé hors ±2 h du duty initial, ce sera un SNC', inWindow: true };
   if (oFlt && !d.start) return { snc: false, reason: 'duty supprimé', inWindow: true };
