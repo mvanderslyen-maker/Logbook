@@ -3,6 +3,7 @@ import { db, hooks, requestPersistence } from './db.js';
 import { loadAirportsText, airport } from './airports.js';
 import { sunElevation } from './sun.js';
 import * as EFB from './efb.js';
+import * as TRIP from './trip.js';
 import { setFleet, fleetList, fleetLookup, typeInfo, canonType, prettyReg, TYPES } from './types.js';
 import { finalize, isPast, functionTimes, engineTimes, dedupKey } from './flight.js';
 import { parseLegacy, csvToRows } from './legacy.js';
@@ -15,7 +16,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '51';
+export const APP_VERSION = '52';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -1001,9 +1002,9 @@ function viewTools(v) {
   const sub = S.tab === 'efb' ? 'efb' : (S.toolsSub || 'ftl');
   S.toolsSub = sub;
   try { localStorage.setItem('toolsSub', sub); } catch (e) { /* */ }
-  v.innerHTML = `<div class="seg" style="margin-bottom:12px"><button data-ts="ftl" class="${sub === 'ftl' ? 'on' : ''}">⏱ FTL</button><button data-ts="efb" class="${sub === 'efb' ? 'on' : ''}">🧮 EFB</button><button data-ts="wx" class="${sub === 'wx' ? 'on' : ''}">🌦 Météo / NOTAM</button></div><div id="tv"></div>`;
+  v.innerHTML = `<div class="seg" style="margin-bottom:12px"><button data-ts="ftl" class="${sub === 'ftl' ? 'on' : ''}">⏱ FTL</button><button data-ts="efb" class="${sub === 'efb' ? 'on' : ''}">🧮 EFB</button><button data-ts="wx" class="${sub === 'wx' ? 'on' : ''}">🌦 Météo / NOTAM</button><button data-ts="trip" class="${sub === 'trip' ? 'on' : ''}">✈ Voyage</button></div><div id="tv"></div>`;
   $$('[data-ts]').forEach((b) => b.onclick = () => { S.toolsSub = b.dataset.ts; S.tab = 'ftl'; history.replaceState(null, '', '#ftl'); render(); });
-  ({ efb: viewEfb, wx: viewWx }[sub] || viewFtl)($('#tv'));
+  ({ efb: viewEfb, wx: viewWx, trip: viewTrip }[sub] || viewFtl)($('#tv'));
 }
 
 
@@ -1135,6 +1136,93 @@ function viewWx(v) {
   };
   // fetch automatically when the data is older than 15 min and we are online
   if (icaos.length && navigator.onLine && (!cache._t || Date.now() - cache._t > 15 * 60000 || icaos.some((i) => !cache[i])) && !S.wxAuto) { S.wxAuto = 1; setTimeout(() => { S.wxAuto = 0; $('#wxGo') && $('#wxGo').click(); }, 50); }
+}
+
+
+// ---------------------------------------------------------------- VOYAGE: easyJet flights A → B (public schedules)
+function tripStore() {
+  if (!S.tripIn) { try { S.tripIn = JSON.parse(localStorage.getItem('tripIn') || '{}'); } catch (e) { S.tripIn = {}; } }
+  return S.tripIn;
+}
+function tripCache() { try { return JSON.parse(localStorage.getItem('tripCache') || '{}'); } catch (e) { return {}; } }
+function tripCacheSave(c) {
+  for (const k of Object.keys(c)) if (Date.now() - c[k].t > 6 * 3600000) delete c[k];
+  try { localStorage.setItem('tripCache', JSON.stringify(c)); } catch (e) { /* full */ }
+}
+const hhmm = (min) => `${Math.floor(min / 60)}:${pad2(Math.round(min % 60))}`;
+const parseHM = (s, d) => { const m = String(s || '').trim().match(/^(\d{1,2})(?:[:h.,](\d{1,2}))?$/); return m ? +m[1] * 60 + (+m[2] || 0) : d; };
+const locClock = (s) => { const m = String(s).match(/[ T](\d{2}:\d{2})/); return m ? m[1] : ''; };
+const locDay = (s) => String(s).slice(0, 10);
+
+function viewTrip(v) {
+  const st = tripStore();
+  const iata = (x) => { x = String(x || '').trim().toUpperCase(); if (x.length === 4) { const a = airport(x); return a && a.iata ? a.iata : x; } return x; };
+  const tomorrow = isoDate(new Date(Date.now() + 86400000));
+  const q = { from: st.from || S.settings.base || 'RAK', to: st.to || '', date: st.date && st.date >= isoDate(new Date()) ? st.date : tomorrow,
+    direct: st.direct !== false, via: st.via !== false, minCx: st.minCx || '1:00', maxCx: st.maxCx || '5:00' };
+  const key = S.settings.adbKey || '';
+  v.innerHTML = `<div class="card"><h2>Trouver un vol easyJet</h2>
+      <div class="grid2"><label class="f">Départ<input id="tFrom" autocapitalize="characters" maxlength="4" value="${h(q.from)}"></label>
+        <label class="f">Arrivée<input id="tTo" autocapitalize="characters" maxlength="4" value="${h(q.to)}" placeholder="ex. CDG"></label></div>
+      <label class="f">Date de départ<input type="date" id="tDate" value="${q.date}"></label>
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px"><label class="check"><input type="checkbox" id="tDirect" ${q.direct ? 'checked' : ''}> Direct</label>
+        <label class="check"><input type="checkbox" id="tVia" ${q.via ? 'checked' : ''}> Avec 1 escale</label></div>
+      <div class="grid2" id="tCxBox"><label class="f">Correspondance mini (h:mm)<input id="tMin" inputmode="decimal" value="${h(q.minCx)}"></label>
+        <label class="f">Correspondance maxi (h:mm)<input id="tMax" inputmode="decimal" value="${h(q.maxCx)}"></label></div>
+      <button class="btn primary block" id="tGo">Rechercher</button>
+      <div class="small muted" id="tState" style="margin-top:6px"></div>
+      <details class="small" style="margin-top:8px" ${key ? '' : 'open'}><summary>Clé AeroDataBox (RapidAPI)${key ? ' : enregistrée' : ' : à configurer'}</summary>
+        <div class="muted" style="margin:4px 0">Horaires publics des vols. Gratuit : créez un compte sur rapidapi.com, cherchez « AeroDataBox », abonnez-vous à l'offre gratuite (Basic), puis copiez votre « X-RapidAPI-Key ». Elle reste dans votre téléphone.</div>
+        <input id="tKey" autocomplete="off" spellcheck="false" placeholder="X-RapidAPI-Key" value="${h(key)}"></details></div>
+    <div id="tRes"></div>
+    <div class="small muted" style="margin:0 2px 20px">Vols programmés easyJet (U2, EC, DS) d'après les horaires publics (AeroDataBox). Une escale au maximum ; correspondance non garantie (vols séparés). Heures locales de chaque aéroport, UTC en dessous.</div>`;
+  const save = () => {
+    Object.assign(st, { from: iata($('#tFrom').value), to: iata($('#tTo').value), date: $('#tDate').value, direct: $('#tDirect').checked, via: $('#tVia').checked, minCx: $('#tMin').value, maxCx: $('#tMax').value });
+    try { localStorage.setItem('tripIn', JSON.stringify(st)); } catch (e) { /* */ }
+  };
+  const showCx = () => { $('#tCxBox').hidden = !$('#tVia').checked; };
+  ['#tFrom', '#tTo', '#tDate', '#tMin', '#tMax'].forEach((k) => $(k).onchange = save);
+  $('#tDirect').onchange = save;
+  $('#tVia').onchange = () => { save(); showCx(); };
+  showCx();
+  $('#tKey').onchange = async (e) => { S.settings.adbKey = e.target.value.trim(); await saveSettings(); toast('Clé enregistrée'); };
+  $('#tGo').onclick = async () => {
+    save();
+    const k = S.settings.adbKey;
+    if (!k) { toast('Collez d\'abord votre clé AeroDataBox'); $('#tKey').focus(); return; }
+    const from = st.from, to = st.to, date = st.date;
+    if (!/^[A-Z0-9]{3}$/.test(from) || !/^[A-Z0-9]{3}$/.test(to) || from === to) { toast('Départ et arrivée : codes IATA (ex. RAK, CDG)'); return; }
+    if (!st.direct && !st.via) { toast('Cochez direct et/ou escale'); return; }
+    const minCx = parseHM(st.minCx, 60), maxCx = Math.max(parseHM(st.maxCx, 300), minCx);
+    const wins = TRIP.plan({ from, to, date, via: st.via, maxCx });
+    const cache = tripCache();
+    const need = wins.filter(([c, a, , d]) => !cache[`${c}|${d}|${a}`]).length;
+    $('#tState').textContent = `Recherche… (${need} requête${need > 1 ? 's' : ''}${need < wins.length ? `, ${wins.length - need} déjà en mémoire` : ''})`;
+    $('#tRes').innerHTML = '';
+    try {
+      const deps = [], arrs = [];
+      for (const [c, a, b, d] of wins) {
+        const r = await TRIP.fetchWindow(c, a, b, d, k, cache);
+        (d === 'Departure' ? deps : arrs).push(...r.flights);
+      }
+      tripCacheSave(cache);
+      const its = TRIP.itineraries({ from, to, deps, arrs, direct: st.direct, via: st.via, minCx, maxCx });
+      $('#tState').textContent = `${its.length} possibilité${its.length > 1 ? 's' : ''} · ${deps.length} départ(s) easyJet de ${from} ce jour-là`;
+      $('#tRes').innerHTML = its.length ? its.map((it) => {
+        const first = it.legs[0], last = it.legs[it.legs.length - 1];
+        const tot = (last.on - first.off) / 60000;
+        return `<div class="card"><div class="spread"><b>${locClock(first.offLocal)} → ${locClock(last.onLocal)}${locDay(last.onLocal) > locDay(first.offLocal) ? ' <span class="badge">J+1</span>' : ''}</b>
+            <span class="badge ${it.legs.length === 1 ? 'ok' : ''}">${it.legs.length === 1 ? 'Direct' : '1 escale · ' + h(first.arr)}</span></div>
+          <div class="small muted">Durée totale ${hhmm(tot)}${it.cx != null ? ` · correspondance ${hhmm(it.cx)} à ${h(first.arr)}` : ''}</div>
+          <table class="t" style="margin-top:6px">${it.legs.map((l) => `<tr><td><b>${h(l.no)}</b><div class="small muted">${h(l.model)}</div></td>
+            <td>${h(l.dep)} <b>${locClock(l.offLocal)}</b><div class="small muted">${isoClock(new Date(l.off))} UTC</div></td>
+            <td>${h(l.arr)} <b>${locClock(l.onLocal)}</b><div class="small muted">${isoClock(new Date(l.on))} UTC</div></td></tr>`).join('')}</table></div>`;
+      }).join('') : `<div class="card"><div class="empty">Aucun vol easyJet trouvé${st.via ? ' (direct ou avec une escale dans la fenêtre de correspondance)' : ' en direct'} le ${fmtDate(date)}.<br>Essayez une autre date${st.via ? ' ou élargissez la correspondance' : ' ou cochez « Avec 1 escale »'}.</div></div>`;
+    } catch (e) {
+      tripCacheSave(cache);
+      $('#tState').textContent = 'Recherche impossible : ' + e.message + (navigator.onLine ? '' : ' (pas de réseau)');
+    }
+  };
 }
 
 const EFB_SECS = [['conv', 'Conversions'], ['alt', 'Altimétrie'], ['tab', 'Tables'], ['spd', 'Vitesses / Mach'], ['wind', 'Vent'], ['desc', 'Descente'], ['fuel', 'Carburant']];
