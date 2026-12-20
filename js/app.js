@@ -18,7 +18,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '59';
+export const APP_VERSION = '60';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -2573,6 +2573,16 @@ async function syncDecrypt(key, env) {
   try { plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64ToBytes(env.iv) }, k, b64ToBytes(env.ct)); } catch (e) { throw new Error('clé incorrecte'); }
   return JSON.parse(new TextDecoder().decode(plain));
 }
+/** Short readable form of the PC's error: no terminal colour codes, no Playwright call log. */
+function pcMsg(m) {
+  if (!m) return '';
+  let t = String(m).replace(/\x1b?\[\d+m/g, '').split(/\s*Call log:/)[0].replace(/\s+/g, ' ').trim();
+  if (/Timeout \d+ms exceeded/.test(t)) {
+    const what = (String(m).match(/name: '([^']+)'/) || [])[1];
+    t = `eCrew n'a pas répondu à temps${what ? ` (bouton « ${what} »)` : ''}`;
+  }
+  return t.length > 160 ? t.slice(0, 157) + '…' : t;
+}
 /** Problem with the home computer worth showing on the home screen ('' if all is well). */
 function syncAlert() {
   if (!S.settings.syncGist || !S.settings.syncKey || !S.syncState) return '';
@@ -2580,7 +2590,7 @@ function syncAlert() {
   if (!pc || !pc.at) return '';
   const t = Date.now(), out = [];
   if (t - pc.at > SYNC_SILENT_MS) out.push(`Aucune nouvelle de l'ordinateur depuis le ${fmtDT(pc.at)} : PC éteint, hors ligne, ou jeton GitHub expiré ?`);
-  else if (!pc.ok) out.push(`Ordinateur : ${pc.msg || 'dernier relevé en échec'}.`);
+  else if (!pc.ok) out.push(`Ordinateur : ${pcMsg(pc.msg) || 'dernier relevé en échec'}.`);
   if (pc.tokenExpires && pc.tokenExpires - t < 14 * DAY) {
     out.push(pc.tokenExpires <= t
       ? 'Le jeton GitHub de l\'ordinateur a expiré : créez-en un nouveau, puis lancez « renouveler-jeton-github » sur le PC.'
