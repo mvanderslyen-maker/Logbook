@@ -12,13 +12,14 @@ import { parseLegacy, csvToRows } from './legacy.js';
 import { parseRoster, pdfToItems, isSimCode } from './roster.js';
 import * as ST from './stats.js';
 import { RANKS, RANK_LABEL, REGIMES, BAND_LABEL, computePayslip, autoCounts, regimeFor, gcNm, band, sectorRates, setRateVersions, rateVersions, versionFor } from './pay.js';
+import { parsePayslip, compareSlip, proposeAdjustments, applyRateChanges } from './payslip.js';
 import { DEFAULT_I3, DEFAULT_J2, I3_SECTORS, maxFdp, localMinutes, hm, DISCRETION_MAX, POST_FLIGHT } from './ftl.js';
 import {
   fmtHM, fmtHMBig, fmtDate, fmtDateShort, isoDate, isoClock, escapeHtml as h, uid, DAY,
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '60';
+export const APP_VERSION = '61';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -52,6 +53,7 @@ async function boot() {
   S.settings = { ...S.settings, ...(await db.getMeta('settings', {})) };
   S.prior = await db.getMeta('prior', null);
   S.payExtras = await db.getMeta('payExtras', {});
+  S.payslips = await db.getMeta('payslips', {});
   S.ftlTable = await db.getMeta('ftlTable', null);
   S.rateVersions = await db.getMeta('rateVersions', null);
   S.sncLog = await db.getMeta('sncLog', {});
@@ -1016,10 +1018,9 @@ const EXTRA_FIELDS = [
   ['ddo', 'DDO'], ['ido', 'IDO'], ['wfly', 'WFLY / rachat jour de repos'], ['cpDays', 'Jours de congés payés'],
 ];
 
-function viewPayslip(v) {
-  if (!S.payMonth) S.payMonth = isoDate(new Date()).slice(0, 7);
-  const pm = S.payMonth, am = addMonths(pm, -1);
-  const prof = payProfile();
+/** Everything the estimate of month pm needs. */
+function slipInputs(pm) {
+  const am = addMonths(pm, -1);
   const fl = S.flights.filter((f) => f.date.startsWith(am) && isPast(f));
   const du = S.duties.filter((d) => (d.date || '').startsWith(am));
   const auto = autoCounts(fl, du, S.settings.base);
@@ -1029,8 +1030,16 @@ function viewPayslip(v) {
     auto.ddo = L.ddo.length; auto.ido = L.ido.length; auto.wfly = L.wfly.length;
     if (L.snc.length) auto.snc = L.sncAccepted;
   }
-  const extras = (S.payExtras || {})[am] || {};
-  const r = computePayslip({ profile: prof, payMonth: pm, flights: fl, extras, auto });
+  return { profile: payProfile(), flights: fl, extras: (S.payExtras || {})[am] || {}, auto };
+}
+
+function viewPayslip(v) {
+  if (!S.payMonth) S.payMonth = isoDate(new Date()).slice(0, 7);
+  const pm = S.payMonth, am = addMonths(pm, -1);
+  const inp = slipInputs(pm);
+  const { profile: prof, extras, auto } = inp;
+  const r = computePayslip({ ...inp, payMonth: pm });
+  const real = (S.payslips || {})[pm];
   const money = (x) => fmtMoney(x, 'EUR');
   v.innerHTML = `
     <div class="pager">
@@ -1045,6 +1054,8 @@ function viewPayslip(v) {
       <div class="small muted" style="margin-top:4px">${h(RANK_LABEL[prof.rank])} · ${h(REGIMES[regimeFor(prof, pm)]?.label || '')} · bonus de loyauté ${r.loyalty} %</div>
       <div class="small" style="margin-top:6px">📘 Barème salaire : <b>${h(r.versionBasic.id)}</b>${r.versionVar.id !== r.versionBasic.id ? ` · variables : <b>${h(r.versionVar.id)}</b>` : ''}<div class="muted">${h(r.versionVar.source || '')}</div></div>
     </div>
+    <label class="btn primary block" style="margin-bottom:12px">📄 Charger mes fiches de paye<input type="file" id="slipFiles" multiple hidden></label>
+    ${real ? realSlipHtml(real, r) : ''}
     <div class="card scrollx"><h2>Éléments de paie</h2><table class="t">
       ${r.lines.map((l) => `<tr><td>${h(l.label)}<div class="small muted">${h(l.detail)}</div></td><td><b>${money(l.amount)}</b></td></tr>`).join('')}
       <tr><td><b>Salaire brut</b></td><td><b>${money(r.gross)}</b></td></tr>
@@ -1057,12 +1068,22 @@ function viewPayslip(v) {
     <div class="card"><h2>Activité de ${monthName(am)}</h2>
       <div class="small muted" style="margin-bottom:8px">${r.sectors.length} secteur(s) volé(s) : ${Object.entries(r.bands).filter(([, n]) => n).map(([k, n]) => `${n} ${BAND_LABEL[k]}`).join(', ') || 'aucun'}. ${auto.source === 'roster' ? 'Découchés, positionnements et jours sol calculés depuis le roster importé (base du mois : ' + h(auto.base || '') + (String(auto.base).toUpperCase() === 'RAK' ? ' → forfait 30,5 night stops, découchés réels non payés' : ' ; découché = 2 secteurs nominaux par nuit hors base') + ').' : 'Importez le roster de ce mois pour calculer automatiquement découchés, positionnements et jours sol.'} Modifiez si besoin.</div>
       <div class="grid2">${EXTRA_FIELDS.map(([k, l]) => `<label class="f">${l}${auto[k] != null ? ` <span class="muted">(auto ${auto[k]})</span>` : ''}<input type="number" min="0" step="1" data-x="${k}" value="${extras[k] ?? auto[k] ?? 0}"></label>`).join('')}
+        ${extras.detachNights != null ? `<label class="f">Forfait détachement (nuits)<input data-x="detachNights" inputmode="decimal" value="${extras.detachNights}"></label>` : ''}
+        ${extras.flightAdj ? `<label class="f">Ajustement activité de vol (€)<input data-x="flightAdj" inputmode="decimal" value="${extras.flightAdj}"></label>` : ''}
         <label class="f">Autres éléments bruts (€)<input data-x="otherGross" inputmode="decimal" value="${extras.otherGross ?? ''}"></label>
         <label class="f">Autres éléments nets (€)<input data-x="otherNet" inputmode="decimal" value="${extras.otherNet ?? ''}"></label></div>
       <details style="margin-top:8px"><summary class="small">Détail des secteurs (distance grand cercle)</summary>
         <table class="t">${r.sectors.map((s) => `<tr><td>${fmtDateShort(s.f.date)} ${h(s.f.dep)}-${h(s.f.arr)}</td><td>${Math.round(s.nm)} NM</td><td>${s.band}</td><td>${money(s.amount)}</td></tr>`).join('')}</table></details>
     </div>`;
   $('#pmPrev').onclick = () => { S.payMonth = addMonths(pm, -1); render(); };
+  $('#slipFiles').onchange = (e) => importPayslips(e.target.files);
+  if (real) {
+    $('#slipAdj').onclick = () => adjustDlg([pm]);
+    $('#slipDel').onclick = async () => {
+      if (!confirm(`Retirer la fiche réelle de ${monthName(pm)} ? Les ajustements déjà appliqués sont conservés.`)) return;
+      delete S.payslips[pm]; await db.setMeta('payslips', S.payslips); toast('Fiche retirée'); render();
+    };
+  }
   $('#slipPas').onchange = async (ev) => {
     const x = parseFloat(String(ev.target.value).trim().replace(',', '.'));
     S.settings.pasRate = isNaN(x) ? 0 : Math.max(0, Math.min(60, x));
@@ -1078,6 +1099,92 @@ function viewPayslip(v) {
     await db.setMeta('payExtras', S.payExtras);
     render();
   });
+}
+
+// ---------------------------------------------------------------- REAL PAYSLIPS (PDF)
+function realSlipHtml(p, r) {
+  const money = (x) => fmtMoney(x, 'EUR');
+  const row = (label, calc, real, bold) => {
+    const d = Math.round((real - calc) * 100) / 100, t = bold ? 'b' : 'span';
+    const diff = Math.abs(d) < 0.1 ? '<span style="color:var(--ok)">✓</span>' : `<b style="color:var(--bad)">${d > 0 ? '+' : '−'} ${money(Math.abs(d))}</b>`;
+    return `<tr><td style="white-space:normal"><${t}>${label}</${t}></td><td>${money(calc)}</td><td><${t}>${money(real)}</${t}></td><td>${diff}</td></tr>`;
+  };
+  return `<div class="card scrollx"><h2>Fiche réelle de ${monthName(p.payMonth)}</h2><table class="t">
+    <tr><th></th><th>Calculé</th><th>Réel</th><th>Écart</th></tr>
+    ${compareSlip(p, r).map((x) => row(h(x.label) + (x.detail ? `<div class="small muted">${h(x.detail)}</div>` : ''), x.calc, x.real)).join('')}
+    ${row('Salaire brut', r.gross, p.gross, true)}
+    ${row('Net avant impôt', r.net + r.bottom, p.netBefore)}
+    ${row(`Impôt (PAS${p.pasRate != null ? ' ' + String(p.pasRate).replace('.', ',') + ' %' : ''})`, r.pas, p.pas)}
+    ${row('Net payé', r.paid, p.paid, true)}
+    </table>
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn" id="slipAdj">Ajuster le calcul</button><button class="btn danger" id="slipDel">Retirer</button></div></div>`;
+}
+
+async function importPayslips(files) {
+  files = [...(files || [])];
+  if (!files.length) return;
+  const done = [], errors = [];
+  toast('Lecture des fiches de paye…', 8000);
+  const pdfjs = await loadPdfjs();
+  for (const file of files) {
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (String.fromCharCode(...bytes.slice(0, 4)) !== '%PDF') throw new Error("ce n'est pas un PDF");
+      const p = parsePayslip(await pdfToItems(pdfjs, bytes));
+      S.payslips = { ...(S.payslips || {}), [p.payMonth]: p };
+      if (!done.includes(p.payMonth)) done.push(p.payMonth);
+    } catch (e) { errors.push(`${file.name} : ${e.message}`); }
+  }
+  if ($('#slipFiles')) $('#slipFiles').value = '';
+  if (!done.length) { toast('Aucune fiche lue'); alert('Lecture impossible :\n' + errors.join('\n')); return; }
+  await db.setMeta('payslips', S.payslips);
+  done.sort();
+  S.payMonth = done[done.length - 1];
+  toast(`${done.length} fiche(s) lue(s)`);
+  render();
+  adjustDlg(done, errors);
+}
+
+/** Proposed adjustments, ticked one by one. Settings come from the most recent payslip only. */
+function adjustDlg(months, errors = []) {
+  const latest = Object.keys(S.payslips).sort().pop();
+  const list = [], warn = [];
+  for (const pm of months) {
+    const { proposals, warnings, activity } = proposeAdjustments({ slip: S.payslips[pm], ...slipInputs(pm) });
+    warnings.forEach((w) => warn.push(`${monthName(pm)} : ${w}`));
+    for (const p of proposals) {
+      if (p.scope === 'settings' && pm !== latest) continue;
+      if (p.scope === 'rates' && list.some((x) => x.scope === 'rates' && x.key === p.key && Math.abs(x.to - p.to) < 0.02)) continue; // same new rate already seen on an earlier payslip
+      list.push({ ...p, pm, activity });
+    }
+  }
+  const val = (x) => (typeof x === 'number' ? x.toLocaleString('fr-FR', { maximumFractionDigits: 4 }) : /^\d{4}-\d{2}-\d{2}$/.test(x) ? fmtDate(x) : h(String(x)));
+  const sec = (title, note, f) => {
+    const rows = list.map((p, i) => [p, i]).filter(([p]) => f(p));
+    return rows.length ? `<h3 style="font-size:14px;margin:14px 0 2px">${title}</h3><div class="small muted" style="margin-bottom:6px">${note}</div>${rows.map(([p, i]) => `<label class="check" style="margin-bottom:6px"><input type="checkbox" style="flex:none" data-adj="${i}" ${p.on ? 'checked' : ''}><span>${h(p.label)} : ${val(p.from)} → <b>${val(p.to)}</b>${p.since ? ` <span class="small muted">à partir de ${monthName(p.since)}</span>` : ''}${p.hint ? `<br><span class="small muted">${h(p.hint)}</span>` : ''}</span></label>`).join('')}` : '';
+  };
+  openDlg('Ajuster le calcul', `<div class="dlg-b">
+    ${errors.length ? `<div class="warnbox small" style="margin-bottom:8px">Non lus :<br>${errors.map(h).join('<br>')}</div>` : ''}
+    ${warn.length ? `<div class="warnbox small" style="margin-bottom:8px">${warn.map(h).join('<br>')}</div>` : ''}
+    ${list.length ? '' : '<p>✓ Aucun ajustement à proposer.</p>'}
+    ${months.map((pm) => sec(`Fiche de ${monthName(pm)}`, 'Pour ce mois seulement.', (p) => p.scope === 'month' && p.pm === pm)).join('')}
+    ${sec('Réglages', `D'après la fiche de ${monthName(latest)}. Ils servent à l'estimation de tous les mois.`, (p) => p.scope === 'settings')}
+    ${sec('Barème', 'Un nouveau barème est créé à partir du mois indiqué ; les mois précédents ne changent pas.', (p) => p.scope === 'rates')}
+  </div>`, list.length ? '<button class="btn" id="adjNo">Plus tard</button><button class="btn primary" id="adjOk">Appliquer</button>' : '<button class="btn primary" id="adjNo">Fermer</button>');
+  $('#adjNo').onclick = closeDlg;
+  if ($('#adjOk')) $('#adjOk').onclick = async () => {
+    const sel = $$('[data-adj]').filter((e) => e.checked).map((e) => list[+e.dataset.adj]);
+    if (!sel.length) return toast('Rien de coché');
+    const of = (s) => sel.filter((p) => p.scope === s);
+    if (of('month').length) {
+      S.payExtras = { ...(S.payExtras || {}) };
+      for (const p of of('month')) S.payExtras[p.activity] = { ...(S.payExtras[p.activity] || {}), [p.key]: p.to };
+      await db.setMeta('payExtras', S.payExtras);
+    }
+    if (of('settings').length) { for (const p of of('settings')) S.settings[p.key] = p.to; await saveSettings(); }
+    if (of('rates').length) await saveRates(applyRateChanges(rateVersions(), of('rates')));
+    closeDlg(); toast(`${sel.length} ajustement(s) appliqué(s)`); render();
+  };
 }
 
 // ---------------------------------------------------------------- FTL / DISCRETION
@@ -1901,7 +2008,8 @@ function viewExpenses(v) {
         <tr><td><b>${g.g}</b></td><td style="text-align:right"><b>${h(fmtMoney(g.eur, 'EUR'))}</b></td></tr>
         ${T.cats.filter((c) => c.group === g.g && c.n).map((c) => `<tr class="muted"><td style="padding-left:12px">${c.label} (${c.n})</td><td style="text-align:right">${h(fmtMoney(c.eur, 'EUR'))}</td></tr>`).join('')}`).join('')}</table>
       <div class="small muted" style="margin-top:4px">${all.length} frais${byCur.size ? ` · dont ${[...byCur].map(([c, t]) => h(fmtMoney(t, c))).join(', ')} convertis au cours du jour de chaque opération` : ''}</div>
-      ${missing.length ? `<div class="warnbox small" style="margin-top:8px">${missing.length} montant(s) sans cours de change (pas de réseau à la saisie) : non comptés dans le total.<br><button class="btn" id="fxFill" style="margin-top:6px">Récupérer les cours manquants</button></div>` : ''}</div>
+      ${missing.length ? `<div class="warnbox small" style="margin-top:8px">${missing.length} montant(s) sans cours de change (pas de réseau à la saisie) : non comptés dans le total.<br><button class="btn" id="fxFill" style="margin-top:6px">Récupérer les cours manquants</button></div>` : ''}
+      <button class="btn primary block" id="expPrint" style="margin-top:12px">🖨 Imprimer la fiche des frais réels</button></div>
     <div class="seg" style="margin-bottom:8px;flex-wrap:wrap"><button data-ecat="" class="${flt ? '' : 'on'}">Tous</button>${EXP_CATS.map((c) => `<button data-ecat="${c.id}" class="${flt === c.id ? 'on' : ''}">${c.icon} ${c.label.split(/[ ,/]/)[0]}</button>`).join('')}</div>
     <div class="card" style="padding:0 12px"><ul class="list">${list.map((e) => {
       const eur = eurOf(e);
@@ -1920,7 +2028,7 @@ function viewExpenses(v) {
   $('#expAdd').onclick = () => editExpense(null, flt ? { cat: flt } : null);
   $$('[data-exp]').forEach((el) => el.onclick = () => editExpense(el.dataset.exp));
   $('#expExp').onclick = () => exportExpenses(all, y);
-  $('#expPdf').onclick = () => printExpenses(all, y);
+  $('#expPdf').onclick = $('#expPrint').onclick = () => printExpenses(all, y);
   if ($('#fxFill')) $('#fxFill').onclick = async () => {
     toast('Récupération des cours…', 6000);
     const r = await fillMissingRates(missing);
@@ -2148,7 +2256,7 @@ function viewRecords(sv, fl) {
 const SNAP_KEEP = 10;
 let snapTimer = null, pendingChanges = 0;
 function backupData() {
-  return { app: 'carnet-de-vol', version: 1, exported: new Date().toISOString(), settings: S.settings, prior: S.prior, flights: S.flights, duties: S.duties, expenses: S.expenses, payExtras: S.payExtras, ftlTable: S.ftlTable, rateVersions: S.rateVersions, sncLog: S.sncLog, wflyLog: S.wflyLog };
+  return { app: 'carnet-de-vol', version: 1, exported: new Date().toISOString(), settings: S.settings, prior: S.prior, flights: S.flights, duties: S.duties, expenses: S.expenses, payExtras: S.payExtras, payslips: S.payslips, ftlTable: S.ftlTable, rateVersions: S.rateVersions, sncLog: S.sncLog, wflyLog: S.wflyLog };
 }
 function onDataChange() {
   pendingChanges++;
@@ -2850,6 +2958,7 @@ async function restoreData(data) {
     await db.putMany('duties', data.duties || []);
     S.flights = data.flights; S.duties = data.duties || [];
     if (data.payExtras) { S.payExtras = data.payExtras; await db.setMeta('payExtras', S.payExtras); }
+    if (data.payslips) { S.payslips = data.payslips; await db.setMeta('payslips', S.payslips); }
     if (data.rateVersions) { await saveRates(data.rateVersions); }
     if (data.sncLog) { S.sncLog = data.sncLog; await db.setMeta('sncLog', S.sncLog); }
     if (data.wflyLog) { S.wflyLog = data.wflyLog; await db.setMeta('wflyLog', S.wflyLog); }

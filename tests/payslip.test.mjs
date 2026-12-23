@@ -1,0 +1,48 @@
+// Invented payslip (no real data) laid out like the easyJet France one.
+import assert from 'node:assert/strict';
+import { parsePayslip, proposeAdjustments, applyRateChanges, classify } from '../js/payslip.js';
+import { computePayslip, DEFAULT_RATE_VERSIONS } from '../js/pay.js';
+
+const R = { base: 216, rate: 259, pay: 308, ded: 360, chg: 446 };
+const fmt = (x) => (x < 0 ? '- ' : '') + Math.abs(x).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+const build = (rows, taxable) => {
+  let top = 222;
+  const it = (str, x1, t = top) => ({ str, x0: x1 - str.length * 4, x1, top: t });
+  const p = [{ str: 'BULLETIN DE SALAIRE', x0: 317, x1: 477, top: 8 }, { str: 'Période : ', x0: 317, x1: 349, top: 27 }, { str: 'Juin 2026', x0: 351, x1: 410, top: 27 },
+    { str: '11/09/2015', x0: 159, x1: 200, top: 193 }, { str: 'Ancienneté : ', x0: 49, x1: 90, top: 193 }, { str: '10 ans et 9 mois', x0: 94, x1: 150, top: 193 },
+    { str: 'Base', x0: 187, x1: 205, top }, { str: 'Taux', x0: 229, x1: 249, top }, { str: 'A payer', x0: 269, x1: 300, top }, { str: 'A déduire', x0: 317, x1: 355, top }, { str: 'Charges patronales', x0: 367, x1: 442, top }];
+  for (const [label, o] of rows) { top += 10; p.push({ str: label, x0: 7, x1: 150, top }); for (const [k, v] of Object.entries(o)) p.push(it(fmt(v), R[k])); }
+  top = 720; p.push({ str: 'Net imposable', x0: 327, x1: 379, top }); top = 732; p.push({ str: 'Mensuel', x0: 4, x1: 35, top }, it(fmt(taxable), 378));
+  return [p];
+};
+const B = 13367.32, snc = 82.66 * 2;
+const gross = B + snc + 100 + B * 0.15;
+const rows = [['Salaire de base', { base: 75, rate: 142.5848, pay: 10693.86 }], ['Heures mensuelles majorées 25%', { base: 15, rate: 178.231, pay: 2673.46 }], ['Sous total Salaire de base', { base: 90, pay: B }],
+  ['Prime de disponibilité immédiate', { pay: snc }], ['Rappel divers', { pay: 100 }], ['Bonus de Loyauté', { pay: B * 0.15 }], ['Salaire brut', { pay: gross }],
+  ['Total des cotisations et contributions', { ded: 3000, chg: 6000 }], ['Exonération cotisation sur HC/HS', { base: 2000, rate: -10.18, ded: -200 }], ['SAYE 2026 - Euro', { ded: 50 }], ['Indemnité Uniforme', { pay: 180 }],
+  ['Net à payer avant impôt sur le revenu', { pay: gross - 2800 + 130 }], ['Impôt sur le revenu prélevé à la source - PAS', { base: 13000, rate: -10, ded: 1300 }], ['Net payé', { pay: gross - 2800 + 130 - 1300 }]];
+const slip = parsePayslip(build(rows, 13000));
+assert.equal(slip.payMonth, '2026-06'); assert.equal(slip.basic, B); assert.equal(slip.pasRate, 10); assert.equal(slip.taxable, 13000); assert.equal(slip.seniority, '2015-09-11');
+
+const profile = { rank: 'CPT', regime: 'FT', netRatio: 81, taxableRatio: 84.4, pasRate: 0, uniform: 0, saye: 0 }, extras = {};
+const args = { slip, profile, flights: [], extras, auto: { snc: 1 } };
+const { proposals } = proposeAdjustments(args);
+assert.equal(proposals.find((p) => p.key === 'snc').to, 2);
+assert.equal(proposals.find((p) => p.key === 'otherGross').to, 100);
+for (const p of proposals) { if (p.scope === 'month') extras[p.key] = p.to; if (p.scope === 'settings') profile[p.key] = p.to; }
+const r = computePayslip({ profile, payMonth: '2026-06', flights: [], extras, auto: {} });
+assert.ok(Math.abs(r.gross - slip.gross) < 0.05, 'brut'); assert.ok(Math.abs(r.paid - slip.paid) < 0.2, 'net');
+assert.deepEqual(proposeAdjustments(args).proposals, []);
+
+// a wrong regime is reported, never turned into a new rate
+const at = proposeAdjustments({ ...args, profile: { ...profile, regime: 'AT7/7' } });
+assert.ok(at.warnings.length); assert.ok(!at.proposals.some((p) => p.scope === 'rates'));
+// new rates apply from their month only
+const v = applyRateChanges(DEFAULT_RATE_VERSIONS, [{ key: 'snc', to: 90, since: '2026-09' }, { key: 'basicFT.CPT', to: 14000, since: '2026-10' }]);
+const at2 = (m) => v.filter((x) => x.from <= m).sort((a, b) => a.from.localeCompare(b.from)).pop();
+assert.equal(at2('2026-08').snc, 82.66); assert.equal(at2('2026-09').snc, 90); assert.equal(at2('2026-10').snc, 90); assert.equal(at2('2026-10').basicFT.CPT, 14000); assert.equal(at2('2026-09').basicFT.CPT, DEFAULT_RATE_VERSIONS[1].basicFT.CPT);
+assert.equal(classify('Rappel Salaire de base'), 'other'); assert.equal(classify('Ajustement activité de vol'), 'flight');
+// unreadable documents are refused
+assert.throws(() => parsePayslip([[]]), /scan/);
+const bad = structuredClone(rows); bad[3][1].pay += 50; assert.throws(() => parsePayslip(build(bad, 13000)), /non fiable/);
+console.log('payslip OK');

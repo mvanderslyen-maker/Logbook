@@ -169,13 +169,15 @@ export function computePayslip({ profile, payMonth, flights, extras = {}, auto =
   }
   add('Activité de vol', flightPay, Object.entries(bands).filter(([, n]) => n).map(([k, n]) => `${n} ${k} × ${rates[k].toFixed(2)}`).join(' + '));
 
+  add('Ajustement activité de vol', +extras.flightAdj || 0, 'écart repris de la fiche de paye réelle');
+
   const nom = rates.NOM;
   const nsRate = (vA.nightStopNom || 2) * nom;
   const n = (k) => Math.max(0, +(extras[k] ?? auto[k] ?? 0) || 0);
   // RAK secondment: flat allowance replacing actual night stops
   const monthBase = String(auto.base || profile.base || '').toUpperCase();
-  const forfait = monthBase === 'RAK' ? (profile.nsForfait === '' || profile.nsForfait == null ? vA.detachNights : +profile.nsForfait) : 0;
-  if (forfait) add('Indemnité de détachement opérationnel', forfait * nsRate, `${forfait} × ${nsRate.toFixed(2)} (night stop) — base RAK, remplace les découchés réels`);
+  const forfait = extras.detachNights != null ? +extras.detachNights : monthBase === 'RAK' ? (profile.nsForfait === '' || profile.nsForfait == null ? vA.detachNights : +profile.nsForfait) : 0;
+  if (forfait) add('Indemnité de détachement opérationnel', forfait * nsRate, `${forfait} × ${nsRate.toFixed(2)} (night stop) — ${extras.detachNights != null ? 'repris de la fiche réelle' : 'base RAK'}, remplace les découchés réels`);
   else add('Indemnité arrêt de nuit', n('nightStops') * nsRate, `${n('nightStops')} nuit(s) × ${nsRate.toFixed(2)}`);
   add('Indemnité de positionnement', n('positioning') * nom, `${n('positioning')} × ${nom.toFixed(2)}`);
   const adtyNom = n('adtyShort') + 2 * n('adtyLong');

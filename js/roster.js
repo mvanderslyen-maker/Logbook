@@ -16,7 +16,7 @@ const APT = /^[A-Z]{3}$/;
 const TYPE = /^\[([A-Z0-9]{2,4})\]$/;
 /** Simulator / FSTD activity codes. */
 export const isSimCode = (c) => /^(SIM|FFS|FSTD|OPC|LPC|LOE|LOFT|LST|FTD)/i.test(String(c || ''));
-export const OFF_CODES = new Set(['D/O', 'OFF', 'DO', 'LVE', 'AL', 'ALV', 'SICK', 'SIC', 'X', 'ROFF', 'BLK', 'UL', 'PL', 'PART', 'FREE', 'RDO', 'GD', 'NA']);
+export const OFF_CODES = new Set(['D/O', 'OFF', 'DO', 'LVE', 'AL', 'ALV', 'SICK', 'SIC', 'X', 'ROFF', 'BLK', 'UL', 'PL', 'PART', 'FREE', 'RDO', 'GD', 'NA', 'N', 'DECL']);
 const CABIN = new Set(['PU', 'FA', 'SC', 'CC', 'CSD', 'CS', 'FS', 'PUR', 'SCCM', 'CCM', 'SA', 'FAX']);
 
 function rowsOf(items, tol = 2) {
