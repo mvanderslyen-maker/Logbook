@@ -19,7 +19,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '61';
+export const APP_VERSION = '62';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -1037,7 +1037,8 @@ function viewPayslip(v) {
   if (!S.payMonth) S.payMonth = isoDate(new Date()).slice(0, 7);
   const pm = S.payMonth, am = addMonths(pm, -1);
   const inp = slipInputs(pm);
-  const { profile: prof, extras, auto } = inp;
+  const { extras, auto } = inp;
+  const prof = { ...inp.profile, ...extras.prof };
   const r = computePayslip({ ...inp, payMonth: pm });
   const real = (S.payslips || {})[pm];
   const money = (x) => fmtMoney(x, 'EUR');
@@ -1079,6 +1080,11 @@ function viewPayslip(v) {
   $('#slipFiles').onchange = (e) => importPayslips(e.target.files);
   if (real) {
     $('#slipAdj').onclick = () => adjustDlg([pm]);
+    $('#slipUndo').onclick = async () => {
+      if (!Object.keys(extras).length) return toast('Aucun ajustement sur ce mois');
+      if (!confirm(`Revenir au calcul automatique pour la fiche de ${monthName(pm)} ? Les valeurs saisies à la main pour ce mois sont aussi effacées.`)) return;
+      delete S.payExtras[am]; await db.setMeta('payExtras', S.payExtras); toast('Ajustements du mois annulés'); render();
+    };
     $('#slipDel').onclick = async () => {
       if (!confirm(`Retirer la fiche réelle de ${monthName(pm)} ? Les ajustements déjà appliqués sont conservés.`)) return;
       delete S.payslips[pm]; await db.setMeta('payslips', S.payslips); toast('Fiche retirée'); render();
@@ -1087,6 +1093,7 @@ function viewPayslip(v) {
   $('#slipPas').onchange = async (ev) => {
     const x = parseFloat(String(ev.target.value).trim().replace(',', '.'));
     S.settings.pasRate = isNaN(x) ? 0 : Math.max(0, Math.min(60, x));
+    if (extras.prof) { S.payExtras[am] = { ...extras, prof: { ...extras.prof, pasRate: S.settings.pasRate } }; await db.setMeta('payExtras', S.payExtras); }
     await saveSettings(); toast(`Taux PAS enregistré : ${String(S.settings.pasRate).replace('.', ',')} %`); render();
   };
   $('#pmNext').onclick = () => { S.payMonth = addMonths(pm, 1); render(); };
@@ -1117,7 +1124,7 @@ function realSlipHtml(p, r) {
     ${row(`Impôt (PAS${p.pasRate != null ? ' ' + String(p.pasRate).replace('.', ',') + ' %' : ''})`, r.pas, p.pas)}
     ${row('Net payé', r.paid, p.paid, true)}
     </table>
-    <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn" id="slipAdj">Ajuster le calcul</button><button class="btn danger" id="slipDel">Retirer</button></div></div>`;
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn" id="slipAdj">Ajuster le calcul</button><button class="btn" id="slipUndo">Annuler les ajustements du mois</button><button class="btn danger" id="slipDel">Retirer la fiche</button></div></div>`;
 }
 
 async function importPayslips(files) {
@@ -1150,25 +1157,21 @@ function adjustDlg(months, errors = []) {
   const latest = Object.keys(S.payslips).sort().pop();
   const list = [], warn = [];
   for (const pm of months) {
-    const { proposals, warnings, activity } = proposeAdjustments({ slip: S.payslips[pm], ...slipInputs(pm) });
+    const { proposals, warnings, activity } = proposeAdjustments({ slip: S.payslips[pm], ...slipInputs(pm), latest: pm === latest });
     warnings.forEach((w) => warn.push(`${monthName(pm)} : ${w}`));
-    for (const p of proposals) {
-      if (p.scope === 'settings' && pm !== latest) continue;
-      if (p.scope === 'rates' && list.some((x) => x.scope === 'rates' && x.key === p.key && Math.abs(x.to - p.to) < 0.02)) continue; // same new rate already seen on an earlier payslip
-      list.push({ ...p, pm, activity });
-    }
+    for (const p of proposals) list.push({ ...p, pm, activity });
   }
   const val = (x) => (typeof x === 'number' ? x.toLocaleString('fr-FR', { maximumFractionDigits: 4 }) : /^\d{4}-\d{2}-\d{2}$/.test(x) ? fmtDate(x) : h(String(x)));
   const sec = (title, note, f) => {
     const rows = list.map((p, i) => [p, i]).filter(([p]) => f(p));
-    return rows.length ? `<h3 style="font-size:14px;margin:14px 0 2px">${title}</h3><div class="small muted" style="margin-bottom:6px">${note}</div>${rows.map(([p, i]) => `<label class="check" style="margin-bottom:6px"><input type="checkbox" style="flex:none" data-adj="${i}" ${p.on ? 'checked' : ''}><span>${h(p.label)} : ${val(p.from)} → <b>${val(p.to)}</b>${p.since ? ` <span class="small muted">à partir de ${monthName(p.since)}</span>` : ''}${p.hint ? `<br><span class="small muted">${h(p.hint)}</span>` : ''}</span></label>`).join('')}` : '';
+    return rows.length ? `<h3 style="font-size:14px;margin:14px 0 2px">${title}</h3><div class="small muted" style="margin-bottom:6px">${note}</div>${rows.map(([p, i]) => `<label class="check" style="margin-bottom:6px"><input type="checkbox" style="flex:none" data-adj="${i}" ${p.on ? 'checked' : ''}><span>${h(p.label)}${p.from == null ? '' : ` : ${val(p.from)} → <b>${val(p.to)}</b>`}${p.since ? ` <span class="small muted">à partir de ${monthName(p.since)}</span>` : ''}${p.hint ? `<br><span class="small muted">${h(p.hint)}</span>` : ''}</span></label>`).join('')}` : '';
   };
   openDlg('Ajuster le calcul', `<div class="dlg-b">
     ${errors.length ? `<div class="warnbox small" style="margin-bottom:8px">Non lus :<br>${errors.map(h).join('<br>')}</div>` : ''}
     ${warn.length ? `<div class="warnbox small" style="margin-bottom:8px">${warn.map(h).join('<br>')}</div>` : ''}
     ${list.length ? '' : '<p>✓ Aucun ajustement à proposer.</p>'}
     ${months.map((pm) => sec(`Fiche de ${monthName(pm)}`, 'Pour ce mois seulement.', (p) => p.scope === 'month' && p.pm === pm)).join('')}
-    ${sec('Réglages', `D'après la fiche de ${monthName(latest)}. Ils servent à l'estimation de tous les mois.`, (p) => p.scope === 'settings')}
+    ${sec('Réglages', `D'après la fiche de ${monthName(latest)}. Ils servent à l'estimation des mois sans fiche réelle.`, (p) => p.scope === 'settings')}
     ${sec('Barème', 'Un nouveau barème est créé à partir du mois indiqué ; les mois précédents ne changent pas.', (p) => p.scope === 'rates')}
   </div>`, list.length ? '<button class="btn" id="adjNo">Plus tard</button><button class="btn primary" id="adjOk">Appliquer</button>' : '<button class="btn primary" id="adjNo">Fermer</button>');
   $('#adjNo').onclick = closeDlg;
@@ -1181,7 +1184,15 @@ function adjustDlg(months, errors = []) {
       for (const p of of('month')) S.payExtras[p.activity] = { ...(S.payExtras[p.activity] || {}), [p.key]: p.to };
       await db.setMeta('payExtras', S.payExtras);
     }
-    if (of('settings').length) { for (const p of of('settings')) S.settings[p.key] = p.to; await saveSettings(); }
+    if (of('settings').length) {
+      for (const p of of('settings')) S.settings[p.key] = p.to;
+      await saveSettings();
+      // also kept with the month, so that the next payslip does not change this one
+      const { activity } = of('settings')[0];
+      const own = Object.fromEntries(['uniform', 'saye', 'netRatio', 'taxableRatio', 'pasRate'].map((k) => [k, payProfile()[k]]));
+      S.payExtras = { ...(S.payExtras || {}), [activity]: { ...((S.payExtras || {})[activity] || {}), prof: own } };
+      await db.setMeta('payExtras', S.payExtras);
+    }
     if (of('rates').length) await saveRates(applyRateChanges(rateVersions(), of('rates')));
     closeDlg(); toast(`${sel.length} ajustement(s) appliqué(s)`); render();
   };

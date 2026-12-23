@@ -74,8 +74,8 @@ export function versionFor(ym) {
   for (const x of sorted) if (x.from <= ym) v = x;
   return v;
 }
-export const sectorRates = (rank, ym) => {
-  const v = versionFor(ym || new Date().toISOString().slice(0, 7));
+export const sectorRates = (rank, ym, ver) => {
+  const v = ver || versionFor(ym || new Date().toISOString().slice(0, 7));
   return CPT_LIKE.has(rank) ? v.sector.CPT : rank === 'SO' ? v.sector.SO : v.sector.FO;
 };
 
@@ -116,9 +116,9 @@ export function regimeFor(p, ym) {
 const r2 = (x) => Math.round((x + (x >= 0 ? 1e-9 : -1e-9)) * 100) / 100;
 const r4 = (x) => Math.round((x + 1e-7) * 10000) / 10000;
 
-export function profileBasic(p, ym) {
+export function profileBasic(p, ym, ver) {
   const rank = p.rank || 'CPT';
-  const v = versionFor(ym);
+  const v = ver || versionFor(ym);
   const reg = REGIMES[regimeFor(p, ym)] || REGIMES.FT;
   const full = v.basicFT[CPT_LIKE.has(rank) ? 'CPT' : rank] || v.basicFT.CPT;
   const [h1, h2] = reg.hours || [r2(75 * reg.pct), r2(15 * reg.pct)];
@@ -137,12 +137,16 @@ const prevMonth = (ym) => { const [y, m] = ym.split('-').map(Number); const d = 
  * (variables use the rates in force during the activity month).
  */
 export function computePayslip({ profile, payMonth, flights, extras = {}, auto = {} }) {
+  // `extras` may carry values read on the real payslip of that month: ratesId (barème really used), prof (net, tax…),
+  // loyaltyPct, detachNights, cpDiv, cpComp, flightAdj
+  profile = { ...profile, ...extras.prof };
   const rank = profile.rank || 'CPT';
   const activity = prevMonth(payMonth);
-  const vA = versionFor(activity);
-  const rates = sectorRates(rank, activity);
+  const forcedV = extras.ratesId ? VERSIONS.find((x) => x.id === extras.ratesId) : null;
+  const vA = forcedV || versionFor(activity);
+  const rates = sectorRates(rank, activity, vA);
   const wido = vA.wido[rank] || vA.wido.CPT;
-  const b = profileBasic(profile, payMonth);
+  const b = profileBasic(profile, payMonth, forcedV);
   const lines = [];
   const add = (label, amount, detail = '') => { if (amount) lines.push({ label, amount: r2(amount), detail }); };
 
@@ -194,8 +198,8 @@ export function computePayslip({ profile, payMonth, flights, extras = {}, auto =
   const cp = n('cpDays');
   if (cp) {
     const reg = REGIMES[regimeFor(profile, activity)] || REGIMES.FT;
-    const div = +profile.cpDiv || reg.cpDiv || Math.round(25 * reg.pct * 10) / 10;
-    const bA = profileBasic(profile, activity).basic;
+    const div = +extras.cpDiv || +profile.cpDiv || reg.cpDiv || Math.round(25 * reg.pct * 10) / 10;
+    const bA = profileBasic(profile, activity, forcedV).basic;
     const dayVal = bA / div;
     add(`Congés payés pris (${cp} j)`, -cp * dayVal, `${cp} × ${dayVal.toFixed(4)} (1/${div} du salaire de base)`);
     add(`Indemnité congés payés (${cp} j)`, cp * dayVal, '');
@@ -203,15 +207,16 @@ export function computePayslip({ profile, payMonth, flights, extras = {}, auto =
     const ref = +profile.cpRefIncome || 0;
     const dixieme = ref ? ref / (10 * div) - dayVal : 0;
     const per = Math.max(maintien, dixieme);
-    add('Complément indemnité congés payés', cp * per, `${cp} j × ${per.toFixed(2)} (${dixieme > maintien ? `dixième : revenu de référence / ${10 * div}` : 'maintien : 2,7 secteurs nominaux'}${ref ? '' : ' — revenu de référence non saisi'})`);
+    if (extras.cpComp != null) add('Complément indemnité congés payés', +extras.cpComp, 'repris de la fiche réelle');
+    else add('Complément indemnité congés payés', cp * per, `${cp} j × ${per.toFixed(2)} (${dixieme > maintien ? `dixième : revenu de référence / ${10 * div}` : 'maintien : 2,7 secteurs nominaux'}${ref ? '' : ' — revenu de référence non saisi'})`);
   }
   if (mayDay) add('Indemnité 1er mai', mayDay + b.basic / 30, 'secteurs doublés + 1/30 du salaire de base');
 
   const years = seniorityYears(profile.seniority, payMonth);
-  const lp = profile.loyaltyOverride !== '' && profile.loyaltyOverride != null ? +profile.loyaltyOverride : loyaltyPct(rank, years);
+  const lp = extras.loyaltyPct != null ? +extras.loyaltyPct : profile.loyaltyOverride !== '' && profile.loyaltyOverride != null ? +profile.loyaltyOverride : loyaltyPct(rank, years);
   const basicForLoyalty = profile.newCommand90 ? b.basic / 0.9 : b.basic;
   add('Bonus de loyauté', basicForLoyalty * lp / 100, `${lp} % du salaire de base (${years} an(s) d'ancienneté)`);
-  const vB = versionFor(payMonth);
+  const vB = forcedV || versionFor(payMonth);
   if (vB.thirteenth && +vB.thirteenth.month === +payMonth.slice(5, 7) && +vB.thirteenth.pct) {
     const full = vB.basicFT[CPT_LIKE.has(rank) ? 'CPT' : rank] || vB.basicFT.CPT;
     if (+vB.thirteenth.prorata) {

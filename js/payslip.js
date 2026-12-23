@@ -1,7 +1,7 @@
 // Real payslips (PDF "BULLETIN DE SALAIRE" easyJet France): reading, comparison with the
 // estimate of pay.js, and proposed adjustments. Pure functions, usable in Node tests.
 // Only amounts are kept: no name, address, social security number or IBAN.
-import { computePayslip, regimeFor, sectorRates, profileBasic, REGIMES, loyaltyPct, seniorityYears } from './pay.js';
+import { computePayslip, regimeFor, sectorRates, profileBasic, REGIMES, loyaltyPct, seniorityYears, rateVersions } from './pay.js';
 
 const MONTHS = ['janvier', 'fevrier', 'mars', 'avril', 'mai', 'juin', 'juillet', 'aout', 'septembre', 'octobre', 'novembre', 'decembre'];
 const plain = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’`]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
@@ -46,7 +46,15 @@ function rowsOf(items, tol = 2.5) {
     const r = rows.find((x) => Math.abs(x.top - it.top) <= tol);
     if (r) r.items.push(it); else rows.push({ top: it.top, items: [it] });
   }
-  rows.forEach((r) => r.items.sort((a, b) => a.x0 - b.x0));
+  for (const r of rows) {
+    r.items.sort((a, b) => a.x0 - b.x0);
+    // some payslips store each word apart ("6" + "315.26"): join neighbours, columns are further away
+    r.items = r.items.reduce((out, it) => {
+      const p = out[out.length - 1];
+      if (p && it.x0 - p.x1 < 4.5) { p.str = `${p.str.trimEnd()} ${it.str.trimStart()}`; p.x1 = Math.max(p.x1, it.x1); } else out.push({ ...it });
+      return out;
+    }, []);
+  }
   return rows;
 }
 
@@ -108,7 +116,7 @@ export function parsePayslip(pages) {
   const iTot = table.findIndex((l) => /^total des cotisations/.test(plain(l.label)));
   if (iTot < 0) throw new Error('total des cotisations introuvable');
   const netLines = table.slice(iTot + 1, table.indexOf(before)).filter((l) => (l.pay != null || l.ded != null) && !/^(exoneration|montant net|reintegration)/.test(plain(l.label)))
-    .map((l) => ({ kind: /^saye/.test(plain(l.label)) ? 'saye' : /uniforme/.test(plain(l.label)) ? 'uniform' : 'other', label: l.label, amount: net(l) }));
+    .map((l) => ({ kind: /^saye/.test(plain(l.label)) ? 'saye' : /^indemnite uniforme/.test(plain(l.label)) ? 'uniform' : 'other', label: l.label, amount: net(l) }));
   const basicLines = lines.filter((l) => l.key === 'basic');
   const sub = get(/^sous total salaire de base/);
   const sen = all.match(/anciennete ?: ?.{0,40}?(\d{2})\/(\d{2})\/(\d{4})/);
@@ -135,42 +143,51 @@ export function compareSlip(slip, est) {
 }
 
 const COUNTS = { nightStops: "Nuits d'arrêt", positioning: 'Positionnements', cse: 'Jours CSE', ground: 'Activité au sol', training: 'Formation au sol', snc: 'SNC acceptés', ddo: 'DDO', ido: 'IDO', wfly: 'WFLY' };
+const hoursOf = (r) => (r.hours || [r2(75 * r.pct)])[0];
 
 /**
  * Adjustments that bring the estimate to the payslip.
  * scope 'month' → payExtras of the activity month, 'settings' → pay settings, 'rates' → barème (path, from month).
+ * Settings and new rates are only taken from the latest payslip; older ones keep their own values ('prof').
  */
-export function proposeAdjustments({ slip, profile, flights, extras = {}, auto = {} }) {
-  const est = computePayslip({ profile, payMonth: slip.payMonth, flights, extras, auto });
-  const am = est.activity, rank = profile.rank || 'CPT', v = est.versionVar;
+export function proposeAdjustments({ slip, profile, flights, extras = {}, auto = {}, latest = true }) {
+  const rank = profile.rank || 'CPT', payMonth = slip.payMonth;
   const out = [], warnings = [];
   const amt = (k) => r2(sum(slip.lines.filter((l) => l.key === k), (l) => l.amount));
   const has = (k) => slip.lines.some((l) => l.key === k);
   const cur = (k) => Math.max(0, +(extras[k] ?? auto[k] ?? 0) || 0);
   const month = (key, label, to, from = cur(key), on = true, hint = '') => { if (Math.abs(to - from) > 0.004) out.push({ scope: 'month', key, label, from, to, on, hint }); };
   const setting = (key, label, from, to) => out.push({ scope: 'settings', key, label, from, to, on: true, hint: '' });
-  const rate = (path, label, from, to, since) => out.push({ scope: 'rates', key: path, label, from, to, since, on: false, hint: '' });
+  const rate = (path, label, from, to, since) => { if (latest) out.push({ scope: 'rates', key: path, label, from, to, since, on: false, hint: '' }); };
   const secKey = rank === 'SO' ? 'SO' : rank === 'FO' || rank === 'SFO' ? 'FO' : 'CPT';
+  const bk = secKey === 'CPT' ? 'CPT' : rank;
 
-  // --- working time and basic salary
-  const reg = REGIMES[regimeFor(profile, slip.payMonth)] || REGIMES.FT;
-  const hoursOf = (r) => (r.hours || [75 * r.pct])[0];
+  // --- working time, then the barème really used: a new agreement is often paid later, with a "rappel"
+  const reg = REGIMES[regimeFor(profile, payMonth)] || REGIMES.FT;
   const sameRegime = slip.hours == null || Math.abs(slip.hours - hoursOf(reg)) < 0.3;
-  if (!sameRegime) {
-    const guess = Object.values(REGIMES).find((r) => Math.abs(slip.hours - hoursOf(r)) < 0.3);
-    warnings.push(`La fiche indique ${slip.hours} h de base${guess ? ` (${guess.label})` : ''}, l'app est réglée sur « ${reg.label} » pour ce mois : corrigez le régime sur l'écran Accueil.`);
-  } else if (Math.abs(slip.basic - est.basic.basic) > 0.05) {
-    if (profile.basicOverride) setting('basicOverride', 'Salaire de base mensuel forcé (€)', +profile.basicOverride, slip.basic);
-    else if (!profile.newCommand90) {
-      const bk = secKey === 'CPT' ? 'CPT' : rank;
-      const from = est.versionBasic.basicFT[bk], to = r2(slip.basic / reg.pct);
-      if (Math.abs(to / from - 1) < 0.15) rate(`basicFT.${bk}`, 'Salaire de base temps plein (€)', from, to, slip.payMonth);
-      else warnings.push("Le salaire de base de la fiche est très différent du barème : vérifiez le grade et le régime sur l'écran Accueil.");
+  const paidReg = sameRegime ? reg : Object.values(REGIMES).find((r) => Math.abs(slip.hours - hoursOf(r)) < 0.3);
+  if (!sameRegime) warnings.push(`La fiche indique ${slip.hours} h de base${paidReg ? ` (${paidReg.label})` : ''}, l'app est réglée sur « ${reg.label} » pour ce mois. Corrigez sur l'écran Accueil (« Ce régime depuis » et « Régime précédent »), puis refaites « Ajuster le calcul ».`);
+  let ex = { ...extras };
+  let est = computePayslip({ profile, payMonth, flights, extras: ex, auto });
+  if (paidReg && !profile.basicOverride && !profile.newCommand90) {
+    const fits = (x) => Math.abs(r2(x.basicFT[bk] * paidReg.pct) - slip.basic) < 0.05;
+    if (!fits(est.versionBasic)) {
+      const m = [...rateVersions()].sort((a, b) => b.from.localeCompare(a.from)).find(fits);
+      if (m) {
+        out.push({ scope: 'month', key: 'ratesId', label: 'Barème utilisé sur cette fiche', from: est.versionBasic.id, to: m.id, on: true, hint: '' });
+        ex = { ...ex, ratesId: m.id };
+        est = computePayslip({ profile, payMonth, flights, extras: ex, auto });
+      } else if (sameRegime) {
+        const from = est.versionBasic.basicFT[bk], to = r2(slip.basic / reg.pct);
+        if (Math.abs(to / from - 1) < 0.15) rate(`basicFT.${bk}`, 'Salaire de base temps plein (€)', from, to, payMonth);
+        else warnings.push("Le salaire de base de la fiche est très différent du barème : vérifiez le grade et le régime sur l'écran Accueil.");
+      }
     }
-  }
+  } else if (profile.basicOverride && latest && Math.abs(slip.basic - +profile.basicOverride) > 0.05) setting('basicOverride', 'Salaire de base mensuel forcé (€)', +profile.basicOverride, slip.basic);
+  const am = est.activity, v = est.versionVar;
 
   // --- RAK flat allowance (it also gives the exact nominal sector)
-  let nom = sectorRates(rank, am).NOM;
+  let nom = sectorRates(rank, am, v).NOM;
   let other = 0; // what no counter can explain
   const nsNom = v.nightStopNom || 2;
   const nights = profile.nsForfait === '' || profile.nsForfait == null ? v.detachNights : +profile.nsForfait;
@@ -178,9 +195,9 @@ export function proposeAdjustments({ slip, profile, flights, extras = {}, auto =
   const curNights = calcDetach ? +(extras.detachNights ?? nights) : 0;
   const DET = 'Forfait détachement RAK (nuits)';
   if (has('detach')) {
-    const a = amt('detach'), n = Math.round((a / (nsNom * nom)) * 2) / 2, implied = a / (nights * nsNom);
-    if (Math.abs(a - n * nsNom * nom) < 0.35) month('detachNights', DET, n, curNights);
-    else if (Math.abs(implied / nom - 1) < 0.15) {
+    const a = amt('detach'), n = Math.round((a / (nsNom * nom)) * 20) / 20, implied = a / (nights * nsNom);
+    if (Math.abs(a - n * nsNom * nom) < 0.35) month('detachNights', DET, n, curNights); // 27,45 = 90 % of 30,5 seen in 2026
+    else if (latest && Math.abs(implied / nom - 1) < 0.15) {
       rate(`sector.${secKey}.NOM`, 'Secteur nominal (€)', nom, r2(implied), am);
       nom = r2(implied);
       month('detachNights', DET, nights, curNights);
@@ -188,15 +205,14 @@ export function proposeAdjustments({ slip, profile, flights, extras = {}, auto =
   } else month('detachNights', DET, 0, curNights);
 
   // --- counters
-  const w = v.wido[rank] || v.wido.CPT;
+  const wk = v.wido[rank] ? rank : 'CPT', w = v.wido[wk];
   const unit = { nightStops: nsNom * nom, positioning: nom, cse: 3 * nom, ground: nom, training: nom, snc: v.snc, ddo: w.DDO, ido: w.IDO, wfly: w.WFLY };
-  const wk = v.wido[rank] ? rank : 'CPT';
   const ratePath = { snc: 'snc', ddo: `wido.${wk}.DDO`, ido: `wido.${wk}.IDO`, wfly: `wido.${wk}.WFLY` };
   for (const [k, label] of Object.entries(COUNTS)) {
     if (k === 'nightStops' && has('detach')) continue; // replaced by the flat allowance
     const a = amt(k), u = unit[k], n = Math.round(a / u), c = cur(k);
     if (n >= 0 && Math.abs(a - n * u) <= 0.02 + 0.01 * n) month(k, label, n);
-    else if (ratePath[k] && c && Math.abs(a / c / u - 1) < 0.15) rate(ratePath[k], `${label} : montant unitaire (€)`, u, r2(a / c), am);
+    else if (latest && ratePath[k] && c && Math.abs(a / c / u - 1) < 0.15) rate(ratePath[k], `${label} : montant unitaire (€)`, u, r2(a / c), am);
     else other += a - c * u;
   }
   {
@@ -205,20 +221,15 @@ export function proposeAdjustments({ slip, profile, flights, extras = {}, auto =
     else if (n !== now) { month('adtyShort', 'ADTY < 4 h (en nominaux)', n); month('adtyLong', 'ADTY ≥ 4 h', 0); }
   }
 
-  // --- leave
+  // --- leave: the daily value and the complement follow no constant rule, they stay with the month
   const days = Math.abs(sum(slip.lines.filter((l) => l.key === 'cpTaken'), (l) => l.base || 0));
   month('cpDays', 'Jours de congés payés', days);
-  if (days) {
+  if (days && sameRegime) {
     const aReg = REGIMES[regimeFor(profile, am)] || REGIMES.FT;
-    const curDiv = +profile.cpDiv || aReg.cpDiv || Math.round(25 * aReg.pct * 10) / 10;
-    const bA = profileBasic(profile, am).basic;
+    const curDiv = +extras.cpDiv || +profile.cpDiv || aReg.cpDiv || Math.round(25 * aReg.pct * 10) / 10;
+    const bA = profileBasic(profile, am, v).basic;
     const day = Math.abs(amt('cpTaken')) / days, div = Math.round((bA / day) * 10) / 10;
-    if (sameRegime && Math.abs(div - curDiv) >= 0.1 && Math.abs(bA / div - day) < 0.05) setting('cpDiv', 'Diviseur congés (jours)', curDiv, div);
-    const per = amt('cpComp') / days;
-    if (per > 2.7 * nom + 0.05) {
-      const ref = Math.round((per + day) * 10 * div), was = +profile.cpRefIncome || 0;
-      if (Math.abs(ref - was) > 0.5 * div) setting('cpRefIncome', 'Revenu de référence congés (€)', was, ref);
-    }
+    if (Math.abs(bA / div - day) < 0.05) month('cpDiv', 'Diviseur congés (jours)', div, curDiv);
   }
 
   // --- lines without a counter
@@ -236,24 +247,38 @@ export function proposeAdjustments({ slip, profile, flights, extras = {}, auto =
   month('flightAdj', 'Ajustement activité de vol (€)', Math.abs(gap) <= 0.1 ? 0 : gap, curAdj, false, `${est.sectors.length} vol(s) dans le carnet pour ce mois. Vérifiez d'abord qu'il n'en manque pas.`);
 
   // --- seniority and loyalty bonus
-  let lp = est.loyalty;
-  if (slip.seniority && slip.seniority !== profile.seniority) {
-    setting('seniority', "Date d'ancienneté", profile.seniority || '—', slip.seniority);
-    if (profile.loyaltyOverride === '' || profile.loyaltyOverride == null) lp = loyaltyPct(rank, seniorityYears(slip.seniority, slip.payMonth));
-  }
+  if (latest && slip.seniority && slip.seniority !== profile.seniority) setting('seniority', "Date d'ancienneté", profile.seniority || '—', slip.seniority);
+  const forced = extras.loyaltyPct ?? (profile.loyaltyOverride === '' ? null : profile.loyaltyOverride);
+  const lp = forced != null ? +forced : loyaltyPct(rank, seniorityYears(slip.seniority || profile.seniority, payMonth));
   const pct = slip.basic ? Math.round((amt('loyalty') / slip.basic) * 1000) / 10 : 0;
-  if (!profile.newCommand90 && Math.abs(pct - lp) > 0.05) setting('loyaltyOverride', 'Bonus de loyauté forcé (%)', lp, pct);
+  if (!profile.newCommand90) month('loyaltyPct', 'Bonus de loyauté (%)', pct, lp);
 
   // --- from gross to net
   const nl = (k) => r2(sum(slip.netLines.filter((l) => l.kind === k), (l) => l.amount));
   const uniform = nl('uniform'), saye = r2(-nl('saye')), oNet = nl('other');
   month('otherNet', 'Autres éléments nets (€)', oNet, +extras.otherNet || 0, true, slip.netLines.filter((l) => l.kind === 'other').map((l) => l.label).join(', '));
-  const cmp = (key, label, to, tol) => { const from = +profile[key] || 0; if (Math.abs(to - from) > tol) setting(key, label, from, to); };
-  cmp('uniform', 'Indemnité uniforme (€)', uniform, 0.004);
-  cmp('saye', 'SAYE / retenues nettes (€)', saye, 0.004);
-  cmp('netRatio', 'Net avant impôt / brut (%)', r3(((slip.netBefore - (uniform - saye + oNet)) / slip.gross) * 100), 0.0005);
-  if (slip.taxable) cmp('taxableRatio', 'Net imposable / brut (%)', r3((slip.taxable / slip.gross) * 100), 0.0005);
-  if (slip.pasRate != null) cmp('pasRate', 'Taux PAS (%)', slip.pasRate, 0.004);
+  const prof = [
+    ['uniform', 'Indemnité uniforme (€)', uniform, 0.004],
+    ['saye', 'SAYE / retenues nettes (€)', saye, 0.004],
+    ['netRatio', 'Net avant impôt / brut (%)', r3(((slip.netBefore - (uniform - saye + oNet)) / slip.gross) * 100), 0.0005],
+    ...(slip.taxable ? [['taxableRatio', 'Net imposable / brut (%)', r3((slip.taxable / slip.gross) * 100), 0.0005]] : []),
+    ...(slip.pasRate != null ? [['pasRate', 'Taux PAS (%)', slip.pasRate, 0.004]] : []),
+  ];
+  const now = latest ? profile : { ...profile, ...extras.prof };
+  const differs = prof.filter(([k, , to, tol]) => Math.abs(to - (+now[k] || 0)) > tol);
+  if (latest) differs.forEach(([k, label, to]) => setting(k, label, +profile[k] || 0, to));
+  else if (differs.length) {
+    out.push({ scope: 'month', key: 'prof', label: 'Net, impôt et retenues de cette fiche', from: null, to: Object.fromEntries(prof.map(([k, , to]) => [k, to])), on: true,
+      hint: differs.map(([, label, to]) => `${label.replace(/ \((€|%)\)$/, '')} ${String(to).replace('.', ',')} ${/%\)$/.test(label) ? '%' : '€'}`).join(' · ') });
+  }
+
+  // --- leave complement: compared once everything above is applied
+  if (days || has('cpComp')) {
+    const ex2 = { ...ex };
+    out.filter((p) => p.scope === 'month').forEach((p) => { ex2[p.key] = p.to; });
+    const c = estSum(computePayslip({ profile, payMonth, flights, extras: ex2, auto }), 'cpComp');
+    if (Math.abs(c - amt('cpComp')) > 0.1) month('cpComp', 'Complément congés payés (€)', amt('cpComp'), r2(c));
+  }
   return { est, activity: am, proposals: out, warnings };
 }
 

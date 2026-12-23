@@ -45,4 +45,23 @@ assert.equal(classify('Rappel Salaire de base'), 'other'); assert.equal(classify
 // unreadable documents are refused
 assert.throws(() => parsePayslip([[]]), /scan/);
 const bad = structuredClone(rows); bad[3][1].pay += 50; assert.throws(() => parsePayslip(build(bad, 13000)), /non fiable/);
+// each word stored apart (payslips before October 2026): same reading
+const split = build(rows, 13000).map((p) => p.flatMap((i) => {
+  const words = i.str.trim().split(' '), w = (i.x1 - i.x0) / i.str.length;
+  let x = i.x0;
+  return words.map((str) => { const o = { ...i, str, x0: x, x1: x + str.length * w }; x = o.x1 + w; return o; });
+}));
+assert.deepEqual(parsePayslip(split), slip);
+// paid with the previous barème, not the latest payslip: values stay with that month, nothing global changes
+{
+  const o = structuredClone(slip), f = 12977.98 / B;
+  o.lines.forEach((l) => { if (l.key === 'basic' || l.key === 'loyalty') l.amount *= f; if (l.key === 'snc') l.amount = 68.83 * 2; });
+  o.basic = 12977.98; o.gross = o.lines.reduce((t, l) => t + l.amount, 0);
+  const a = proposeAdjustments({ slip: o, profile, flights: [], extras: {}, auto: {}, latest: false });
+  assert.ok(a.proposals.every((p) => p.scope === 'month'));
+  assert.equal(a.proposals.find((p) => p.key === 'ratesId').to, 'NAO2024');
+  assert.equal(a.proposals.find((p) => p.key === 'snc').to, 2);
+  const ex = Object.fromEntries(a.proposals.map((p) => [p.key, p.to]));
+  assert.ok(Math.abs(computePayslip({ profile, payMonth: '2026-06', flights: [], extras: ex, auto: {} }).gross - o.gross) < 0.05);
+}
 console.log('payslip OK');
