@@ -4,6 +4,9 @@
 // Everything here is an ESTIMATE: the payslip remains the reference.
 import { airport } from './airports.js';
 
+/** Lines that may include arrears on a real payslip (extras.arrears, see payslip.js). */
+const ARREARS_LABEL = { detach: 'Indemnité de détachement opérationnel', nightStops: 'Indemnité arrêt de nuit', positioning: 'Indemnité de positionnement', adty: 'Airport duty (ADTY)', cse: 'Activité au sol CC1 (CSE)', ground: 'Indemnité au sol', training: 'Formation au sol', snc: 'Prime de disponibilité immédiate', ddo: 'Prime de remplacement DDO', ido: 'Prime de remplacement IDO', wfly: 'Rachat jours repos (WFLY)', mayDay: 'Indemnité 1er mai', thirteenth: '13e mois' };
+
 export const RANKS = ['SO', 'FO', 'SFO', 'CPT', 'LTC', 'TRI', 'TRE'];
 export const RANK_LABEL = { SO: 'Second Officer', FO: 'First Officer', SFO: 'Senior First Officer', CPT: 'Captain', LTC: 'Captain LTC', TRI: 'Captain TRI', TRE: 'Captain TRE' };
 const CPT_LIKE = new Set(['CPT', 'LTC', 'TRI', 'TRE']);
@@ -55,12 +58,11 @@ const NAO2026 = {
     SO: { NOM: up3(31.15), S: 0, M: 0, L: 0, XL: 0 },
   },
   snc: 82.66,
-  // PROVISIONAL: calibrated on the November 2026 payslip (8 520,33 € = 63,74 % of 13 367,32 €), to correct with the next booklet
-  // 13th month: one full-time monthly basic salary, pro rata of working time over the 12 months
-  // preceding the payment month (provisional reading of NAO 2026, to correct with the next booklet)
+  // 13th month: one full-time monthly basic salary × average working time of the 12 months ending in
+  // September (checked to the cent on the November 2026 payslip)
   thirteenth: { month: 11, pct: 100, prorata: 1 },
   wido: Object.fromEntries(Object.entries(NAO2024.wido).map(([r, o]) => [r, Object.fromEntries(Object.entries(o).map(([k, v]) => [k, up3(v)]))])),
-  note: 'Confirmé sur fiches : +3 % salaire de base Captain et secteurs, SNC 82,66 €, rappel depuis mai 2026. Non confirmé : autres grades et WIDO (+3 % supposé). 13e mois PROVISOIRE : 1 salaire de base temps plein au prorata du temps de travail sur les 12 mois précédents, à corriger avec le prochain booklet.',
+  note: 'Confirmé sur fiches : +3 % salaire de base Captain et secteurs, SNC 82,66 €, rappel depuis mai 2026. Non confirmé : autres grades et WIDO (+3 % supposé). 13e mois confirmé sur la fiche de novembre 2026 : salaire de base temps plein × temps de travail moyen des 12 mois (octobre à septembre).',
 };
 export const DEFAULT_RATE_VERSIONS = [NAO2024, NAO2026];
 
@@ -109,8 +111,16 @@ export function loyaltyPct(rank, years) {
 
 /** Regime in force during month ym: current regime since `regimeSince`, `prevRegime` before. */
 export function regimeFor(p, ym) {
-  if (p.regimeSince && p.prevRegime && ym < p.regimeSince) return p.prevRegime;
+  if (p.regimeSince && p.prevRegime && ym < p.regimeSince.slice(0, 7)) return p.prevRegime;
   return p.regime || 'FT';
+}
+/** Share of full time worked in month ym; the month of a change counts in 30ths when `regimeSince` has a day. */
+export function workShare(p, ym) {
+  const now = (REGIMES[regimeFor(p, ym)] || REGIMES.FT).pct;
+  const day = +String(p.regimeSince || '').slice(8, 10) || 1;
+  if (!p.prevRegime || String(p.regimeSince).slice(0, 7) !== ym) return now;
+  const before = Math.min(30, day - 1) / 30;
+  return now * (1 - before) + (REGIMES[p.prevRegime] || REGIMES.FT).pct * before;
 }
 
 const r2 = (x) => Math.round((x + (x >= 0 ? 1e-9 : -1e-9)) * 100) / 100;
@@ -200,8 +210,8 @@ export function computePayslip({ profile, payMonth, flights, extras = {}, auto =
     const reg = REGIMES[regimeFor(profile, activity)] || REGIMES.FT;
     const div = +extras.cpDiv || +profile.cpDiv || reg.cpDiv || Math.round(25 * reg.pct * 10) / 10;
     const bA = profileBasic(profile, activity, forcedV).basic;
-    const dayVal = bA / div;
-    add(`Congés payés pris (${cp} j)`, -cp * dayVal, `${cp} × ${dayVal.toFixed(4)} (1/${div} du salaire de base)`);
+    const dayVal = extras.cpDay != null ? +extras.cpDay : bA / div;
+    add(`Congés payés pris (${cp} j)`, -cp * dayVal, `${cp} × ${dayVal.toFixed(4)} (${extras.cpDay != null ? 'repris de la fiche réelle' : `1/${div} du salaire de base`})`);
     add(`Indemnité congés payés (${cp} j)`, cp * dayVal, '');
     const maintien = 2.7 * nom;
     const ref = +profile.cpRefIncome || 0;
@@ -220,17 +230,24 @@ export function computePayslip({ profile, payMonth, flights, extras = {}, auto =
   if (vB.thirteenth && +vB.thirteenth.month === +payMonth.slice(5, 7) && +vB.thirteenth.pct) {
     const full = vB.basicFT[CPT_LIKE.has(rank) ? 'CPT' : rank] || vB.basicFT.CPT;
     if (+vB.thirteenth.prorata) {
-      let sum = 0, m = payMonth;
-      const det = [];
-      for (let i = 0; i < 12; i++) { m = prevMonth(m); const rg = regimeFor(profile, m); sum += (REGIMES[rg] || REGIMES.FT).pct; det.push(rg); }
-      const ratio = sum / 12;
-      const counts = det.reduce((o, r) => ((o[r] = (o[r] || 0) + 1), o), {});
-      add('13e mois (13th Month Bonus)', full * ratio * vB.thirteenth.pct / 100,
-        `${full.toFixed(2)} × prorata ${(ratio * 100).toFixed(1)} % (12 mois : ${Object.entries(counts).map(([r, n]) => `${n} × ${REGIMES[r]?.label || r}`).join(', ')}) — règle provisoire ${vB.id}`);
+      // average working time over the 12 months ending with the last September (financial year)
+      let sum = 0, m = prevMonth(payMonth);
+      while (+m.slice(5, 7) !== 9) m = prevMonth(m);
+      const last = m, counts = {};
+      for (let i = 0; i < 12; i++) {
+        const w = workShare(profile, m);
+        sum += w;
+        const k = (w * 100).toFixed(2).replace(/\.?0+$/, '').replace('.', ',') + ' %';
+        counts[k] = (counts[k] || 0) + 1;
+        m = prevMonth(m);
+      }
+      add('13e mois (13th Month Bonus)', full * (sum / 12) * vB.thirteenth.pct / 100,
+        `${full.toFixed(2)} × ${((sum / 12) * 100).toFixed(2)} % (temps de travail moyen des 12 mois jusqu'à ${last} : ${Object.entries(counts).map(([k, n]) => `${n} × ${k}`).join(', ')})`);
     } else {
-      add('13e mois (13th Month Bonus)', b.basic * vB.thirteenth.pct / 100, `${vB.thirteenth.pct} % du salaire de base — règle provisoire (${vB.id})`);
+      add('13e mois (13th Month Bonus)', b.basic * vB.thirteenth.pct / 100, `${vB.thirteenth.pct} % du salaire de base (${vB.id})`);
     }
   }
+  for (const [k, x] of Object.entries(extras.arrears || {})) add(`${ARREARS_LABEL[k] || 'Autres éléments bruts'} — complément`, +x || 0, 'rappel ou écart repris de la fiche réelle');
   add('Autres éléments bruts', +extras.otherGross || 0, 'saisie manuelle (rappels, 13e mois…)');
 
   const gross = r2(lines.reduce((s, l) => s + l.amount, 0));

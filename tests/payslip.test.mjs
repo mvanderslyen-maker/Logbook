@@ -64,4 +64,22 @@ assert.deepEqual(parsePayslip(split), slip);
   const ex = Object.fromEntries(a.proposals.map((p) => [p.key, p.to]));
   assert.ok(Math.abs(computePayslip({ profile, payMonth: '2026-06', flights: [], extras: ex, auto: {} }).gross - o.gross) < 0.05);
 }
+// arrears merged into a usual line stay on that line; same for night stops under the RAK flat allowance
+{
+  const o = structuredClone(slip), nm = 53.94;
+  o.lines.push({ key: 'positioning', label: 'Indemnité de positionnement', amount: 5 * nm + 20.41 }, { key: 'nightStops', label: 'Indemnité arrêt de nuit', amount: 28.26 }, { key: 'detach', label: 'Indemnité de détachement opérationnel', amount: 3290.34 });
+  o.gross = o.lines.reduce((s, l) => s + l.amount, 0);
+  const a = proposeAdjustments({ slip: o, profile, flights: [], extras: {}, auto: { base: 'RAK' } });
+  assert.deepEqual(a.proposals.find((p) => p.key === 'arrears').to, { nightStops: 28.26, positioning: 20.41 });
+  assert.equal(a.proposals.find((p) => p.key === 'positioning').to, 5);
+  const ex = Object.fromEntries(a.proposals.filter((p) => p.scope === 'month').map((p) => [p.key, p.to]));
+  assert.ok(Math.abs(computePayslip({ profile, payMonth: '2026-06', flights: [], extras: ex, auto: { base: 'RAK' } }).gross - o.gross) < 0.05);
+  assert.ok(!proposeAdjustments({ slip: o, profile, flights: [], extras: ex, auto: { base: 'RAK' } }).proposals.some((p) => p.scope === 'month'));
+}
+// 13th month: average working time from October to September, regime changed on the 4th of September
+{
+  const b13 = (regimeSince) => computePayslip({ profile: { ...profile, regime: 'FT', prevRegime: 'AT7/7', regimeSince }, payMonth: '2026-11', flights: [], extras: {}, auto: {} }).lines.find((l) => /^13e/.test(l.label)).amount;
+  assert.equal(b13('2026-09-04'), 8520.33);
+  assert.equal(b13('2026-09'), b13('2026-09-01'));
+}
 console.log('payslip OK');

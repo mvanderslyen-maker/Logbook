@@ -19,7 +19,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '62';
+export const APP_VERSION = '63';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -868,11 +868,11 @@ function profileCardHtml() {
       <label class="f">Régime<select id="hRegime">${Object.entries(REGIMES).map(([k, r]) => `<option value="${k}" ${(s.regime || 'FT') === k ? 'selected' : ''}>${r.label}</option>`).join('')}</select></label>
     </div>
     <div class="grid2">
-      <label class="f">Ce régime depuis (mois)<input type="month" id="hSince" value="${h(s.regimeSince || '')}"></label>
+      <label class="f">Ce régime depuis le<input type="date" id="hSince" value="${h(s.regimeSince ? (s.regimeSince + '-01').slice(0, 10) : '')}"></label>
       <label class="f">Régime précédent<select id="hPrev"><option value="">—</option>${Object.entries(REGIMES).map(([k, r]) => `<option value="${k}" ${(s.prevRegime || '') === k ? 'selected' : ''}>${r.label}</option>`).join('')}</select></label>
     </div>
     <label class="f">Date d'ancienneté (bonus de loyauté)<input type="date" id="hSen" value="${h(s.seniority || '')}"></label>
-    <div class="small muted">Le régime précédent sert aux fiches des mois passés et au prorata du 13e mois.</div>
+    <div class="small muted">Le régime précédent sert aux fiches des mois passés et au 13e mois (temps de travail moyen d'octobre à septembre, au jour près).</div>
   </div>`;
 }
 function bindProfileCard() {

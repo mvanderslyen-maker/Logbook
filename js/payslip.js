@@ -188,7 +188,10 @@ export function proposeAdjustments({ slip, profile, flights, extras = {}, auto =
 
   // --- RAK flat allowance (it also gives the exact nominal sector)
   let nom = sectorRates(rank, am, v).NOM;
-  let other = 0; // what no counter can explain
+  // what no counter explains, line by line (arrears are often merged into the usual lines)
+  const arrears = {};
+  const extra = (k, x) => { if (Math.abs(x) > 0.02) arrears[k] = r2(x); };
+  const hasBackpay = slip.lines.some((l) => /rappel/.test(plain(l.label)));
   const nsNom = v.nightStopNom || 2;
   const nights = profile.nsForfait === '' || profile.nsForfait == null ? v.detachNights : +profile.nsForfait;
   const calcDetach = estSum(est, 'detach');
@@ -201,7 +204,7 @@ export function proposeAdjustments({ slip, profile, flights, extras = {}, auto =
       rate(`sector.${secKey}.NOM`, 'Secteur nominal (€)', nom, r2(implied), am);
       nom = r2(implied);
       month('detachNights', DET, nights, curNights);
-    } else other += a - calcDetach;
+    } else { month('detachNights', DET, nights, curNights); extra('detach', a - nights * nsNom * nom); }
   } else month('detachNights', DET, 0, curNights);
 
   // --- counters
@@ -209,15 +212,19 @@ export function proposeAdjustments({ slip, profile, flights, extras = {}, auto =
   const unit = { nightStops: nsNom * nom, positioning: nom, cse: 3 * nom, ground: nom, training: nom, snc: v.snc, ddo: w.DDO, ido: w.IDO, wfly: w.WFLY };
   const ratePath = { snc: 'snc', ddo: `wido.${wk}.DDO`, ido: `wido.${wk}.IDO`, wfly: `wido.${wk}.WFLY` };
   for (const [k, label] of Object.entries(COUNTS)) {
-    if (k === 'nightStops' && has('detach')) continue; // replaced by the flat allowance
+    if (k === 'nightStops' && has('detach')) { extra(k, amt(k)); continue; } // replaced by the flat allowance
     const a = amt(k), u = unit[k], n = Math.round(a / u), c = cur(k);
     if (n >= 0 && Math.abs(a - n * u) <= 0.02 + 0.01 * n) month(k, label, n);
     else if (latest && ratePath[k] && c && Math.abs(a / c / u - 1) < 0.15) rate(ratePath[k], `${label} : montant unitaire (€)`, u, r2(a / c), am);
-    else other += a - c * u;
+    else {
+      const m = hasBackpay && a > 0 ? Math.floor(a / u) : c;
+      month(k, label, m);
+      extra(k, a - m * u);
+    }
   }
   {
     const a = amt('adty'), n = Math.round(a / nom), now = cur('adtyShort') + 2 * cur('adtyLong');
-    if (Math.abs(a - n * nom) > 0.02 + 0.01 * n) other += a - now * nom;
+    if (Math.abs(a - n * nom) > 0.02 + 0.01 * n) extra('adty', a - now * nom);
     else if (n !== now) { month('adtyShort', 'ADTY < 4 h (en nominaux)', n); month('adtyLong', 'ADTY ≥ 4 h', 0); }
   }
 
@@ -228,18 +235,23 @@ export function proposeAdjustments({ slip, profile, flights, extras = {}, auto =
     const aReg = REGIMES[regimeFor(profile, am)] || REGIMES.FT;
     const curDiv = +extras.cpDiv || +profile.cpDiv || aReg.cpDiv || Math.round(25 * aReg.pct * 10) / 10;
     const bA = profileBasic(profile, am, v).basic;
-    const day = Math.abs(amt('cpTaken')) / days, div = Math.round((bA / day) * 10) / 10;
-    if (Math.abs(bA / div - day) < 0.05) month('cpDiv', 'Diviseur congés (jours)', div, curDiv);
+    const day = Math.abs(amt('cpTaken')) / days;
+    const curDay = extras.cpDay != null ? +extras.cpDay : bA / curDiv;
+    if (Math.abs(curDay - day) > 0.05) month('cpDay', "Valeur d'un jour de congé (€)", Math.round(day * 1e4) / 1e4, Math.round(curDay * 1e4) / 1e4);
   }
 
   // --- lines without a counter
   for (const k of ['mayDay', 'thirteenth']) {
-    const d = amt(k) - estSum(est, k);
+    const d = amt(k) - (estSum(est, k) - (+extras.arrears?.[k] || 0));
     if (Math.abs(d) <= 1) continue;
-    other += d;
-    if (k === 'thirteenth') warnings.push("Le 13e mois de la fiche diffère du calcul (règle provisoire) : l'écart est mis dans « Autres éléments bruts ».");
+    extra(k, d);
+    if (k === 'thirteenth') warnings.push("Le 13e mois de la fiche diffère du calcul (moyenne du temps de travail d'octobre à septembre) : vérifiez la date exacte de changement de régime sur l'écran Accueil. L'écart est repris pour ce mois seulement.");
   }
-  month('otherGross', 'Autres éléments bruts (€)', r2(amt('other') + other), +extras.otherGross || 0, true, slip.lines.filter((l) => l.key === 'other').map((l) => l.label).join(', '));
+  if (JSON.stringify(arrears) !== JSON.stringify(extras.arrears || {})) {
+    out.push({ scope: 'month', key: 'arrears', label: 'Rappels et écarts inclus dans les lignes habituelles', from: null, to: arrears, on: true,
+      hint: Object.entries(arrears).map(([k, x]) => `${GROUPS.find((g) => g[0] === k)[1]} ${x > 0 ? '+' : '−'}${Math.abs(x).toFixed(2).replace('.', ',')} €`).join(' · ') || 'aucun' });
+  }
+  month('otherGross', 'Autres éléments bruts (€)', amt('other'), +extras.otherGross || 0, true, slip.lines.filter((l) => l.key === 'other').map((l) => l.label).join(', '));
 
   // --- flying: not ticked by default, a gap usually means a missing flight
   const curAdj = +extras.flightAdj || 0;
