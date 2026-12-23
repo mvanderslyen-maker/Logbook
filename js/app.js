@@ -13,14 +13,14 @@ import { parseRoster, pdfToItems, isSimCode } from './roster.js';
 import * as ST from './stats.js';
 import { RANKS, RANK_LABEL, REGIMES, BAND_LABEL, computePayslip, autoCounts, regimeFor, gcNm, band, sectorRates, setRateVersions, rateVersions, versionFor } from './pay.js';
 import { parsePayslip, compareSlip, proposeAdjustments, applyRateChanges } from './payslip.js';
-import { payslipPdf } from './slippdf.js';
+import { buildSlip, payslipPdf } from './slippdf.js';
 import { DEFAULT_I3, DEFAULT_J2, I3_SECTORS, maxFdp, localMinutes, hm, DISCRETION_MAX, POST_FLIGHT } from './ftl.js';
 import {
   fmtHM, fmtHMBig, fmtDate, fmtDateShort, isoDate, isoClock, escapeHtml as h, uid, DAY,
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '65';
+export const APP_VERSION = '66';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -1112,14 +1112,33 @@ function viewPayslip(v) {
 }
 
 // ---------------------------------------------------------------- CALCULATED PAYSLIP AS A PDF
+/** Payslip of month pm with its contributions; the yearly totals are those of the months calculated since January. */
+function slipContent(pm) {
+  let cum = {}, out;
+  for (let m = pm.slice(0, 5) + '01'; m <= pm; m = addMonths(m, 1)) {
+    const am = addMonths(m, -1), inp = slipInputs(m), prof = { ...inp.profile, ...inp.extras.prof }, real = (S.payslips || {})[m];
+    const info = {
+      payMonth: m, prof, regime: regimeFor(prof, m), job: RANK_LABEL[prof.rank] || '', otherNet: inp.extras.otherNet, real, fitted: !!(real && inp.extras.prof), cum,
+      leave: S.duties.filter((d) => (d.date || '').startsWith(am) && /^A?LVE$/i.test(d.code || '')).map((d) => d.date),
+    };
+    const slip = buildSlip(computePayslip({ ...inp, payMonth: m }), info);
+    cum = slip.cum; out = { slip, info, am };
+  }
+  return out;
+}
 async function showSlipPdf(pm) {
-  const am = addMonths(pm, -1), inp = slipInputs(pm);
-  const r = computePayslip({ ...inp, payMonth: pm });
-  const prof = { ...inp.profile, ...inp.extras.prof };
-  const bytes = payslipPdf(r, {
-    month: monthName(pm), activity: monthName(am), from: fmtDate(pm + '-01'), to: fmtDate(isoDate(new Date(Date.UTC(+pm.slice(0, 4), +pm.slice(5, 7), 0)))),
-    name: S.settings.selfName || '', job: RANK_LABEL[prof.rank] || '', regime: REGIMES[regimeFor(prof, pm)]?.label || '',
-    seniority: prof.seniority ? `depuis le ${fmtDate(prof.seniority)}` : '', prof, otherNet: inp.extras.otherNet, edited: fmtDate(isoDate(new Date())),
+  const { slip, info, am } = slipContent(pm);
+  const end = (m) => fmtDate(isoDate(new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0))));
+  const sen = info.prof.seniority;
+  let years = '';
+  if (sen) {
+    const n = (+pm.slice(0, 4) - +sen.slice(0, 4)) * 12 + (+pm.slice(5, 7) - +sen.slice(5, 7));
+    years = `${Math.floor(n / 12)} an${n >= 24 ? 's' : ''} et ${n % 12} mois`;
+  }
+  const title = monthName(pm);
+  const bytes = payslipPdf(slip, {
+    ...info, month: title[0].toUpperCase() + title.slice(1), activity: am, actFrom: fmtDate(am + '-01'), actTo: end(am),
+    name: S.settings.selfName || '', id: S.settings.selfId || '', seniority: years, entry: sen ? fmtDate(sen) : '', edited: fmtDate(isoDate(new Date())),
   });
   const file = new File([bytes], `fiche-de-paye-estimee-${pm}.pdf`, { type: 'application/pdf' });
   const share = !!(navigator.canShare && navigator.canShare({ files: [file] }));
