@@ -19,7 +19,7 @@ import {
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '63';
+export const APP_VERSION = '64';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -1169,13 +1169,13 @@ function adjustDlg(months, errors = []) {
   openDlg('Ajuster le calcul', `<div class="dlg-b">
     ${errors.length ? `<div class="warnbox small" style="margin-bottom:8px">Non lus :<br>${errors.map(h).join('<br>')}</div>` : ''}
     ${warn.length ? `<div class="warnbox small" style="margin-bottom:8px">${warn.map(h).join('<br>')}</div>` : ''}
-    ${list.length ? '' : '<p>✓ Aucun ajustement à proposer.</p>'}
+    ${list.length ? `<button class="btn primary block" id="adjTop">Appliquer les ajustements cochés</button>` : '<p>✓ Aucun ajustement à proposer : le calcul correspond déjà à la fiche, il n\'y a rien à appliquer.</p>'}
     ${months.map((pm) => sec(`Fiche de ${monthName(pm)}`, 'Pour ce mois seulement.', (p) => p.scope === 'month' && p.pm === pm)).join('')}
     ${sec('Réglages', `D'après la fiche de ${monthName(latest)}. Ils servent à l'estimation des mois sans fiche réelle.`, (p) => p.scope === 'settings')}
     ${sec('Barème', 'Un nouveau barème est créé à partir du mois indiqué ; les mois précédents ne changent pas.', (p) => p.scope === 'rates')}
   </div>`, list.length ? '<button class="btn" id="adjNo">Plus tard</button><button class="btn primary" id="adjOk">Appliquer</button>' : '<button class="btn primary" id="adjNo">Fermer</button>');
   $('#adjNo').onclick = closeDlg;
-  if ($('#adjOk')) $('#adjOk').onclick = async () => {
+  if ($('#adjOk')) $('#adjOk').onclick = $('#adjTop').onclick = async () => {
     const sel = $$('[data-adj]').filter((e) => e.checked).map((e) => list[+e.dataset.adj]);
     if (!sel.length) return toast('Rien de coché');
     const of = (s) => sel.filter((p) => p.scope === s);
@@ -2772,6 +2772,7 @@ async function syncCheck(manual) {
     const markDone = async () => { S.syncState.ts = env.ts || Date.now(); await db.setMeta('syncState', S.syncState); };
     if (!files.length) { await markDone(); await done('Message vide'); return; }
     await done(`Nouveau roster reçu (${files.length} fichier${files.length > 1 ? 's' : ''}) : appuyez sur Importer`);
+    if (!manual && $('#dlg').open) return; // never replace a window in use: the roster is offered again later
     await importRosterFiles(files, { received: Date.parse(data.fetchedAt) || env.ts || null, onImported: markDone });
   } catch (e) {
     await done('Synchro impossible : ' + e.message);
