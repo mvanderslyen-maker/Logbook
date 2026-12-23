@@ -1,4 +1,5 @@
 // Invented payslip (no real data) laid out like the easyJet France one.
+import { payslipPdf } from '../js/slippdf.js';
 import assert from 'node:assert/strict';
 import { parsePayslip, proposeAdjustments, applyRateChanges, classify } from '../js/payslip.js';
 import { computePayslip, DEFAULT_RATE_VERSIONS } from '../js/pay.js';
@@ -81,5 +82,16 @@ assert.deepEqual(parsePayslip(split), slip);
   const b13 = (regimeSince) => computePayslip({ profile: { ...profile, regime: 'FT', prevRegime: 'AT7/7', regimeSince }, payMonth: '2026-11', flights: [], extras: {}, auto: {} }).lines.find((l) => /^13e/.test(l.label)).amount;
   assert.equal(b13('2026-09-04'), 8520.33);
   assert.equal(b13('2026-09'), b13('2026-09-01'));
+}
+// calculated payslip as a PDF: valid cross-reference table, amounts present, marked as an estimate
+{
+  const r = computePayslip({ profile, payMonth: '2026-06', flights: [], extras: { nightStops: 3, snc: 2 }, auto: {} });
+  const s = Buffer.from(payslipPdf(r, { month: 'juin 2026', activity: 'mai 2026', from: '01/06/2026', to: '30/06/2026', name: 'Pilote (Exemple)', job: 'Captain', regime: 'FT', seniority: '', prof: profile, edited: '01/07/2026' })).toString('latin1');
+  assert.ok(s.startsWith('%PDF-1.4') && s.trimEnd().endsWith('%%EOF'));
+  const xr = +s.match(/startxref\n(\d+)/)[1];
+  assert.equal(s.slice(xr, xr + 4), 'xref');
+  [...s.slice(xr).matchAll(/^(\d{10}) 00000 n/gm)].forEach((m, i) => assert.ok(s.slice(+m[1]).startsWith(`${i + 1} 0 obj`)));
+  assert.ok(s.includes('ESTIMATION') && s.includes('Pilote \\(Exemple\\)') && !/easyjet/i.test(s));
+  assert.ok(s.includes(r.paid.toFixed(2).replace(/\B(?=(\d{3})+\.)/g, ' ').replace('.', ',')));
 }
 console.log('payslip OK');

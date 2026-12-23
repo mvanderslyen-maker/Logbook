@@ -13,13 +13,14 @@ import { parseRoster, pdfToItems, isSimCode } from './roster.js';
 import * as ST from './stats.js';
 import { RANKS, RANK_LABEL, REGIMES, BAND_LABEL, computePayslip, autoCounts, regimeFor, gcNm, band, sectorRates, setRateVersions, rateVersions, versionFor } from './pay.js';
 import { parsePayslip, compareSlip, proposeAdjustments, applyRateChanges } from './payslip.js';
+import { payslipPdf } from './slippdf.js';
 import { DEFAULT_I3, DEFAULT_J2, I3_SECTORS, maxFdp, localMinutes, hm, DISCRETION_MAX, POST_FLIGHT } from './ftl.js';
 import {
   fmtHM, fmtHMBig, fmtDate, fmtDateShort, isoDate, isoClock, escapeHtml as h, uid, DAY,
   parseClock, parseDuration, nameKey, normName, titleCase, pad2,
 } from './util.js';
 
-export const APP_VERSION = '64';
+export const APP_VERSION = '65';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -1056,6 +1057,7 @@ function viewPayslip(v) {
       <div class="small" style="margin-top:6px">📘 Barème salaire : <b>${h(r.versionBasic.id)}</b>${r.versionVar.id !== r.versionBasic.id ? ` · variables : <b>${h(r.versionVar.id)}</b>` : ''}<div class="muted">${h(r.versionVar.source || '')}</div></div>
     </div>
     <label class="btn primary block" style="margin-bottom:12px">📄 Charger mes fiches de paye<input type="file" id="slipFiles" multiple hidden></label>
+    <button class="btn block" id="slipView" style="margin-bottom:12px">👁 Visionner la fiche (PDF)</button>
     ${real ? realSlipHtml(real, r) : ''}
     <div class="card scrollx"><h2>Éléments de paie</h2><table class="t">
       ${r.lines.map((l) => `<tr><td>${h(l.label)}<div class="small muted">${h(l.detail)}</div></td><td><b>${money(l.amount)}</b></td></tr>`).join('')}
@@ -1078,6 +1080,7 @@ function viewPayslip(v) {
     </div>`;
   $('#pmPrev').onclick = () => { S.payMonth = addMonths(pm, -1); render(); };
   $('#slipFiles').onchange = (e) => importPayslips(e.target.files);
+  $('#slipView').onclick = () => showSlipPdf(pm);
   if (real) {
     $('#slipAdj').onclick = () => adjustDlg([pm]);
     $('#slipUndo').onclick = async () => {
@@ -1106,6 +1109,38 @@ function viewPayslip(v) {
     await db.setMeta('payExtras', S.payExtras);
     render();
   });
+}
+
+// ---------------------------------------------------------------- CALCULATED PAYSLIP AS A PDF
+async function showSlipPdf(pm) {
+  const am = addMonths(pm, -1), inp = slipInputs(pm);
+  const r = computePayslip({ ...inp, payMonth: pm });
+  const prof = { ...inp.profile, ...inp.extras.prof };
+  const bytes = payslipPdf(r, {
+    month: monthName(pm), activity: monthName(am), from: fmtDate(pm + '-01'), to: fmtDate(isoDate(new Date(Date.UTC(+pm.slice(0, 4), +pm.slice(5, 7), 0)))),
+    name: S.settings.selfName || '', job: RANK_LABEL[prof.rank] || '', regime: REGIMES[regimeFor(prof, pm)]?.label || '',
+    seniority: prof.seniority ? `depuis le ${fmtDate(prof.seniority)}` : '', prof, otherNet: inp.extras.otherNet, edited: fmtDate(isoDate(new Date())),
+  });
+  const file = new File([bytes], `fiche-de-paye-estimee-${pm}.pdf`, { type: 'application/pdf' });
+  const share = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+  openDlg(`Fiche de ${monthName(pm)}`, '<div class="dlg-b" id="pdfView"><div class="small muted">Préparation…</div></div>',
+    `${share ? '<button class="btn" id="pdfShare">Partager</button>' : ''}<button class="btn primary" id="pdfSave">Enregistrer le PDF</button>`);
+  $('#pdfSave').onclick = () => { download(file, file.name); toast('PDF enregistré dans les téléchargements'); };
+  if (share) $('#pdfShare').onclick = () => navigator.share({ files: [file], title: file.name }).catch(() => {});
+  const box = $('#pdfView');
+  try {
+    const pdfjs = await loadPdfjs();
+    const doc = await pdfjs.getDocument({ data: bytes.slice() }).promise; // pdf.js takes the buffer over
+    const done = [];
+    for (let i = 1; i <= doc.numPages; i++) {
+      const page = await doc.getPage(i), vp = page.getViewport({ scale: 2.4 });
+      const cv = document.createElement('canvas');
+      cv.width = vp.width; cv.height = vp.height; cv.className = 'pdfpage';
+      await page.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+      done.push(cv);
+    }
+    box.replaceChildren(...done);
+  } catch (e) { box.innerHTML = '<div class="warnbox">Aperçu impossible ici : enregistrez le PDF pour l\'ouvrir.</div>'; }
 }
 
 // ---------------------------------------------------------------- REAL PAYSLIPS (PDF)
@@ -2455,7 +2490,7 @@ function viewMore(v) {
   <div class="card"><h2>Sauvegarde</h2>
     <p class="small muted" style="margin-top:0">Les données restent sur ce téléphone. Faites une sauvegarde régulière (Drive, e-mail…).</p>
     <div class="grid2">
-      <button class="btn" id="bkJson">⬇ Sauvegarde complète</button>
+      <button class="btn" id="bkJson">⬇ Sauvegarder</button>
       <label class="btn">⬆ Restaurer<input type="file" id="bkRestore" hidden></label>
       <button class="btn" id="bkXlsx">⬇ Export Excel</button>
       <button class="btn" id="bkCsv">⬇ Export CSV</button>
